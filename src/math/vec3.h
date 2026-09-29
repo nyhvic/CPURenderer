@@ -1,0 +1,117 @@
+#pragma once
+#include <cmath>
+#include <cassert>
+
+struct Vec3 {
+	double x = 0;
+	double y = 0;
+	double z = 0;
+
+	Vec3() = default;
+	Vec3(double x, double y, double z) : x(x), y(y), z(z) {}
+
+	double operator[] (size_t i) const {
+		assert(0<=i && i < 3);
+		if (i == 0) return x;
+		if (i == 1) return y;
+		return z;
+	}
+
+	double& operator[] (size_t i) {
+		assert(0<=i && i < 3);
+		if (i == 0) return x;
+		if (i == 1) return y;
+		return z;
+	}
+
+	Vec3& operator+=(Vec3 const& v) {
+		x += v.x;
+		y += v.y;
+		z += v.z;
+		return *this;
+	}
+
+	Vec3& operator-=(Vec3 const& v) {
+		x -= v.x;
+		y -= v.y;
+		z -= v.z;
+		return *this;
+	}
+
+	Vec3& operator*=(const double t) {
+		x *= t;
+		y *= t;
+		z *= t;
+		return *this;
+	}
+
+	Vec3& operator/=(const double t) {
+		assert(t != 0);
+		double temp = 1 / t;
+		x *= temp;
+		y *= temp;
+		z *= temp;
+		return *this;
+	}
+};
+
+// using alias for convenience, maybe changed in future
+using Point3 = Vec3;   // 3D point
+using Color = Vec3;    // RGB color
+
+inline Vec3 operator+(Vec3 const& u, Vec3 const& v) {
+	return Vec3(u.x + v.x, u.y + v.y, u.z + v.z);
+}
+
+inline Vec3 operator-(Vec3 const& u, Vec3 const& v) {
+	return Vec3(u.x - v.x, u.y - v.y, u.z - v.z);
+}
+
+inline Vec3 operator*(Vec3 const& v, double t) {
+	return Vec3(v.x * t, v.y * t, v.z * t);
+}
+
+inline Vec3 operator*(double t, Vec3 const& v) {
+	return Vec3(v.x * t, v.y * t, v.z * t);
+}
+
+inline Vec3 operator/(Vec3 const& v, double t) {
+	assert(t != 0);
+	double temp = 1 / t;
+	return Vec3(v.x * temp, v.y * temp, v.z * temp);
+}
+
+inline Vec3 operator-(Vec3 const& v) {
+	return Vec3(-v.x, -v.y, -v.z);
+}
+
+inline Vec3 operator*(Vec3 const& u, Vec3 const& v) {
+	// Hadamard product (component-wise multiplication)
+	return Vec3(u.x * v.x, u.y * v.y, u.z * v.z);
+}
+
+inline double dot(Vec3 const& u, Vec3 const& v) {
+	return u.x * v.x + u.y * v.y + u.z * v.z;
+}
+
+inline Vec3 cross(Vec3 const& u, Vec3 const& v) {
+	return Vec3(
+		u.y * v.z - u.z * v.y,
+		u.z * v.x - u.x * v.z,
+		u.x * v.y - u.y * v.x
+	);
+}
+
+inline double length_squared(Vec3 const& v) {
+	return v.x * v.x + v.y * v.y + v.z * v.z;
+}
+
+inline double length(Vec3 const& v) {
+	return std::sqrt(length_squared(v));
+}
+
+inline Vec3 normalize(Vec3 const& v) {
+	double len = length(v);
+	assert(len != 0);
+	return v / len;
+}
