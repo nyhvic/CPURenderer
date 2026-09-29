@@ -1,0 +1,17 @@
+# ---- 빌드 산출물 ----
+build/
+out/
+
+# ---- Visual Studio ----
+.vs/
+*.user
+CMakeUserPresets.json
+
+# ---- VS Code / CLion (혹시 쓸 경우) ----
+.vscode/
+.idea/
+cmake-build-*/
+
+# ---- 렌더 결과 이미지 ----
+output/
+*.ppm
