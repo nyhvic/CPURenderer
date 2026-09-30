@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cassert>
 
+inline constexpr double kPi = 3.14159265358979323846;
+
 struct Vec3 {
 	double x = 0;
 	double y = 0;
@@ -102,12 +104,12 @@ inline Vec3 cross(Vec3 const& u, Vec3 const& v) {
 	);
 }
 
-inline double length_squared(Vec3 const& v) {
+inline double lengthSquared(Vec3 const& v) {
 	return v.x * v.x + v.y * v.y + v.z * v.z;
 }
 
 inline double length(Vec3 const& v) {
-	return std::sqrt(length_squared(v));
+	return std::sqrt(lengthSquared(v));
 }
 
 inline Vec3 normalize(Vec3 const& v) {
