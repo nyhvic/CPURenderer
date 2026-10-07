@@ -32,16 +32,29 @@ static bool renderScene() {
 	Image image(kRenderWidth, kRenderHeight);
 	Camera camera(kVFovDegrees, kRenderWidth, kRenderHeight);
 
-	Sphere sphere(Point3(0, 0, -1), 0.5); // A sphere in front of the camera
-
+	std::vector<Sphere> spheres = { Sphere(Point3(0, 0, -1), 0.5),Sphere(Point3(0, -100, -1), 100) }; // A sphere in front of the camera, and a large sphere as the ground
+	
     for(int y=0; y<kRenderHeight; ++y) {
-        for(int x=0; x<kRenderWidth; ++x) {
+        for (int x = 0; x < kRenderWidth; ++x) {
             // Render pixel (x, y)
-			// Generate a ray from the camera through the pixel and compute the color
-			Ray ray = camera.generateRay(x + 0.5, y + 0.5); // +0.5 to sample at pixel center
+            // Generate a ray from the camera through the pixel and compute the color
+            Ray ray = camera.generateRay(x + 0.5, y + 0.5); // +0.5 to sample at pixel center
             HitRecord rec;
-			Color color = sphere.intersect(ray, kTMin, kTMax, rec) ? normalToColor(rec.normal) : skyColor(ray); // Red if hit, sky color otherwise)
-			image.at(x, y) = color;
+            
+            //for multiple spheres
+            bool hit = false;
+            double closestT = kTMax;
+            Vec3 hitnormal;
+
+            for (const Sphere& sphere : spheres) {
+                // it seems dirty, split into functions later 
+                if (!sphere.intersect(ray, kTMin, kTMax, rec)) continue;
+				hit = true;
+                if (closestT < rec.t) continue;
+				closestT = rec.t;
+				hitnormal = rec.normal;
+            }
+			image.at(x, y) = hit ? normalToColor(hitnormal) : skyColor(ray);
         }
     }
     return save(image, "render.ppm");
