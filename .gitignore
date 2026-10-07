@@ -14,4 +14,3 @@ cmake-build-*/
 
 # ---- 렌더 결과 이미지 ----
 output/
-*.ppm

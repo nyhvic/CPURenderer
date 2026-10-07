@@ -1,0 +1,348 @@
+// ===========================================================================
+// renderer_tests — 수학/자료구조 단위 테스트
+//
+// - assert 기반이므로 반드시 Debug 빌드로 실행 (Release는 NDEBUG로 assert 제거)
+// - 이미지 출력 테스트는 RENDERER_OUTPUT_DIR (프로젝트 루트/output) 에 저장
+// ===========================================================================
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <string>
+
+#include "math/vec3.h"
+#include "image/image.h"
+#include "core/ray.h"
+#include "core/camera.h"
+#include "geometry/hit.h"
+#include "geometry/sphere.h"
+
+// ---------------------------------------------------------------------------
+// 공통 상수
+// ---------------------------------------------------------------------------
+constexpr int kTestWidth = 400;   // 정사각형이 아닌 크기 → 너비/높이 뒤바뀜 버그 검출
+constexpr int kTestHeight = 225;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+// ---------------------------------------------------------------------------
+// 테스트 도구
+// ---------------------------------------------------------------------------
+
+// 두 double이 eps 이내로 같은지
+static bool approx(double a, double b, double eps = 1e-9) {
+    return std::fabs(a - b) < eps;
+}
+
+// 두 Vec3의 모든 성분이 eps 이내로 같은지
+static bool approx(Vec3 const& a, Vec3 const& b, double eps = 1e-9) {
+    return approx(a.x, b.x, eps) && approx(a.y, b.y, eps) && approx(a.z, b.z, eps);
+}
+
+// output/ 에 PPM 저장 후 경로 출력, 실패 시 false
+static bool save(Image const& image, std::string const& filename) {
+    std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
+    if (!writePPM(image, path)) {
+        std::cerr << "Failed to write: " << path << "\n";
+        return false;
+    }
+    std::cout << "Wrote: " << path << "\n";
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Vec3
+// ---------------------------------------------------------------------------
+
+// 생성자/기본값, operator[] 읽기·쓰기, 복합 대입, 이항 연산자,
+// dot, cross(오른손 좌표계), length / lengthSquared / normalize, 별칭
+static void testVec3() {
+    // 생성자 / 기본값
+    {
+        Vec3 v;
+        assert(approx(v, Vec3(0, 0, 0)));
+
+        Vec3 w(1, 2, 3);
+        assert(approx(w.x, 1) && approx(w.y, 2) && approx(w.z, 3));
+    }
+
+    // operator[] 읽기/쓰기
+    {
+        Vec3 v(1, 2, 3);
+        assert(approx(v[0], 1) && approx(v[1], 2) && approx(v[2], 3));
+
+        v[1] = 5;                           // non-const 버전이 double& 를 반환해야 컴파일됨
+        assert(approx(v.y, 5));
+
+        Vec3 const c(7, 8, 9);
+        assert(approx(c[2], 9));            // const 버전
+    }
+
+    // 복합 대입
+    {
+        Vec3 v(1, 2, 3);
+        v += Vec3(1, 1, 1);  assert(approx(v, Vec3(2, 3, 4)));
+        v -= Vec3(2, 2, 2);  assert(approx(v, Vec3(0, 1, 2)));
+        v *= 2.0;            assert(approx(v, Vec3(0, 2, 4)));
+        v /= 2.0;            assert(approx(v, Vec3(0, 1, 2)));
+
+        Vec3 w(1, 1, 1);
+        (w += Vec3(1, 1, 1)) += Vec3(1, 1, 1);   // 참조 반환이라 체이닝 가능
+        assert(approx(w, Vec3(3, 3, 3)));
+    }
+
+    // 이항 연산자
+    {
+        Vec3 a(1, 2, 3), b(4, 5, 6);
+        assert(approx(a + b, Vec3(5, 7, 9)));
+        assert(approx(b - a, Vec3(3, 3, 3)));
+        assert(approx(-a, Vec3(-1, -2, -3)));
+        assert(approx(a * 2.0, Vec3(2, 4, 6)));
+        assert(approx(2.0 * a, a * 2.0));          // 스칼라가 왼쪽이어도 동작
+        assert(approx(b / 2.0, Vec3(2, 2.5, 3)));
+        assert(approx(a * b, Vec3(4, 10, 18)));    // 성분별 곱 (내적 아님)
+    }
+
+    // dot
+    {
+        Vec3 x(1, 0, 0), y(0, 1, 0);
+        assert(approx(dot(x, y), 0));                          // 직교
+        assert(approx(dot(Vec3(1, 2, 3), Vec3(4, 5, 6)), 32)); // 4 + 10 + 18
+    }
+
+    // cross — 오른손 좌표계 확인
+    {
+        Vec3 x(1, 0, 0), y(0, 1, 0), z(0, 0, 1);
+        assert(approx(cross(x, y), z));
+        assert(approx(cross(y, z), x));
+        assert(approx(cross(z, x), y));
+        assert(approx(cross(y, x), -z));                       // 반교환: a×b = -(b×a)
+
+        Vec3 a(1, 2, 3), b(4, 5, 6);
+        Vec3 c = cross(a, b);
+        assert(approx(dot(c, a), 0) && approx(dot(c, b), 0));  // 두 벡터 모두에 수직
+    }
+
+    // length / lengthSquared / normalize
+    {
+        Vec3 v(3, 4, 0);
+        assert(approx(lengthSquared(v), 25));
+        assert(approx(length(v), 5));
+
+        Vec3 n = normalize(v);
+        assert(approx(length(n), 1));
+        assert(approx(n, Vec3(0.6, 0.8, 0)));                  // 방향 유지
+    }
+
+    // 별칭 — 같은 타입이라 서로 섞여도 컴파일됨
+    {
+        Point3 p(1, 2, 3);
+        Color  c(0.5, 0.5, 0.5);
+        Vec3   d = p + Vec3(1, 1, 1);
+        assert(approx(d, Point3(2, 3, 4)));
+        assert(approx(c * 2.0, Color(1, 1, 1)));
+    }
+
+    std::cout << "[pass] Vec3\n";
+}
+
+// ---------------------------------------------------------------------------
+// Image
+// ---------------------------------------------------------------------------
+
+// 크기 getter, 기본값 검정, const / non-const at
+static void testImageBasics() {
+    Image img(kTestWidth, kTestHeight);
+    assert(img.getWidth() == kTestWidth && img.getHeight() == kTestHeight);
+    assert(approx(img.at(0, 0), Color(0, 0, 0)));               // 기본값 검정
+
+    img.at(kTestWidth - 1, kTestHeight - 1) = Color(1, 2, 3);   // non-const at 으로 쓰기
+    Image const& cref = img;
+    assert(approx(cref.at(kTestWidth - 1, kTestHeight - 1), Color(1, 2, 3)));  // const at 으로 읽기
+
+    std::cout << "[pass] Image basics\n";
+}
+
+// 그라디언트 — 기대: 왼쪽 위 검정 / 오른쪽 위 빨강 / 왼쪽 아래 초록 / 오른쪽 아래 노랑
+static bool testGradient() {
+    Image img(kTestWidth, kTestHeight);
+    for (int y = 0; y < kTestHeight; ++y) {
+        for (int x = 0; x < kTestWidth; ++x) {
+            double r = double(x) / (kTestWidth - 1);    // -1: 마지막 픽셀이 정확히 1.0
+            double g = double(y) / (kTestHeight - 1);
+            img.at(x, y) = Color(r, g, 0.0);
+        }
+    }
+    return save(img, "gradient.ppm");
+}
+
+// 회색 계단 11칸 — 감마가 맞으면 밝기가 눈으로 보기에 고르게 증가
+static bool testGrayRamp() {
+    constexpr int kSteps = 11;
+    Image img(kTestWidth, kTestHeight);
+    for (int y = 0; y < kTestHeight; ++y) {
+        for (int x = 0; x < kTestWidth; ++x) {
+            int band = x * kSteps / kTestWidth;         // 0 ~ 10
+            double v = double(band) / (kSteps - 1);     // 0.0 ~ 1.0
+            img.at(x, y) = Color(v, v, v);
+        }
+    }
+    return save(img, "gray_ramp.ppm");
+}
+
+// NaN 블록 — 회색 배경 가운데 마젠타 사각형
+static bool testNaN() {
+    Image img(kTestWidth, kTestHeight);
+    double const nan = std::numeric_limits<double>::quiet_NaN();
+
+    for (int y = 0; y < kTestHeight; ++y)
+        for (int x = 0; x < kTestWidth; ++x)
+            img.at(x, y) = Color(0.2, 0.2, 0.2);
+
+    int cx = kTestWidth / 2, cy = kTestHeight / 2;
+    for (int y = cy - 10; y < cy + 10; ++y)
+        for (int x = cx - 10; x < cx + 10; ++x)
+            img.at(x, y) = Color(nan, 0.0, 0.0);        // 한 채널만 NaN이어도 잡혀야 함
+
+    return save(img, "nan_test.ppm");
+}
+
+// ---------------------------------------------------------------------------
+// Ray
+// ---------------------------------------------------------------------------
+
+// at(t) = origin + t * direction, t = 0 이면 origin
+static void testRay() {
+    Ray ray(Point3(1, 2, 3), Vec3(0, 0, -1));
+    assert(approx(ray.at(0.0), Point3(1, 2, 3)));
+    assert(approx(ray.at(2.0), Point3(1, 2, 1)));
+    assert(approx(ray.at(-1.0), Point3(1, 2, 4)));   // 음수 t도 수식상 정상 동작
+
+    std::cout << "[pass] Ray\n";
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+
+// 이미지 중앙 레이 → (0, 0, -1) 방향
+// 생성된 레이 방향이 정규화돼 있는지
+// 위쪽 픽셀 레이의 y > 0, 왼쪽 픽셀 레이의 x < 0 (y축 뒤집기 확인)
+static void testCamera() {
+    Camera camera(90.0, kTestWidth, kTestHeight);
+    double const w = kTestWidth;
+    double const h = kTestHeight;
+    double const aspect = w / h;
+
+    // 중앙 → 정면
+    Ray center = camera.generateRay(w / 2, h / 2);
+    assert(approx(center.origin, Point3(0, 0, 0)));
+    assert(approx(center.direction, Vec3(0, 0, -1)));
+
+    // 방향 정규화
+    Ray corner = camera.generateRay(0.5, 0.5);
+    assert(approx(length(corner.direction), 1.0));
+
+    // 위/아래, 왼쪽/오른쪽 방향 (y축 뒤집기)
+    assert(camera.generateRay(w / 2, 0.5).direction.y > 0);       // 위쪽 행 → +y
+    assert(camera.generateRay(w / 2, h - 0.5).direction.y < 0);   // 아래쪽 행 → -y
+    assert(camera.generateRay(0.5, h / 2).direction.x < 0);       // 왼쪽 열 → -x
+    assert(camera.generateRay(w - 0.5, h / 2).direction.x > 0);   // 오른쪽 열 → +x
+
+    // 시야각: vfov 90° → 위쪽 가장자리 레이는 정면과 45°  (y = -z)
+    Ray top = camera.generateRay(w / 2, 0.0);
+    assert(approx(top.direction.y, -top.direction.z));
+
+    // 종횡비: 왼쪽 가장자리 레이의 |x / z| = aspect × tan(45°) = aspect
+    // (int 나눗셈 버그면 1.0이 나옴)
+    Ray left = camera.generateRay(0.0, h / 2);
+    assert(approx(std::fabs(left.direction.x / left.direction.z), aspect));
+
+    std::cout << "[pass] Camera\n";
+}
+
+// ---------------------------------------------------------------------------
+// Sphere
+// ---------------------------------------------------------------------------
+
+// 정면으로 맞는 레이 → 가까운 쪽 t, 교차점, 법선
+// 빗나가는 레이 → false, rec 변경 없음
+// 구 내부에서 출발 → 먼 쪽 근 선택
+// tMax 가 교차 거리보다 작으면 → false
+static void testSphere() {
+    Sphere sphere(Point3(0, 0, -5), 1.0);
+    Ray forward(Point3(0, 0, 0), Vec3(0, 0, -1));
+
+    // 정면 교차 → 가까운 쪽 (z = -4)
+    {
+        HitRecord rec;
+        assert(sphere.intersect(forward, 1e-4, kInf, rec));
+        assert(approx(rec.t, 4.0));
+        assert(approx(rec.hitPoint, Point3(0, 0, -4)));
+        assert(approx(rec.normal, Vec3(0, 0, 1)));              // 카메라 쪽을 향하는 바깥 법선
+        assert(approx(length(rec.normal), 1.0));
+    }
+
+    // 빗나감 → false, rec 그대로
+    {
+        HitRecord rec;
+        rec.t = 123.0;
+        Ray up(Point3(0, 0, 0), Vec3(0, 1, 0));
+        assert(!sphere.intersect(up, 1e-4, kInf, rec));
+        assert(approx(rec.t, 123.0));
+    }
+
+    // 구 내부에서 출발 → 먼 쪽 근
+    {
+        HitRecord rec;
+        Sphere big(Point3(0, 0, 0), 2.0);
+        Ray inside(Point3(0, 0, 0), Vec3(1, 0, 0));
+        assert(big.intersect(inside, 1e-4, kInf, rec));
+        assert(approx(rec.t, 2.0));
+        assert(approx(rec.normal, Vec3(1, 0, 0)));              // 여전히 바깥 방향
+    }
+
+    // tMax 가 교차 거리보다 작음 → false, rec 그대로
+    {
+        HitRecord rec;
+        rec.t = 123.0;
+        assert(!sphere.intersect(forward, 1e-4, 3.0, rec));
+        assert(approx(rec.t, 123.0));
+    }
+
+    // 구가 레이 뒤쪽 → 두 근 모두 음수 → false
+    {
+        HitRecord rec;
+        Ray away(Point3(0, 0, 0), Vec3(0, 0, 1));
+        assert(!sphere.intersect(away, 1e-4, kInf, rec));
+    }
+
+    // 접선 (판별식 = 0) → 교차 1점
+    {
+        HitRecord rec;
+        Ray tangent(Point3(1, 0, 0), Vec3(0, 0, -1));
+        assert(sphere.intersect(tangent, 1e-4, kInf, rec));
+        assert(approx(rec.hitPoint, Point3(1, 0, -5), 1e-6));
+    }
+
+    std::cout << "[pass] Sphere\n";
+}
+
+// ---------------------------------------------------------------------------
+// main
+// ---------------------------------------------------------------------------
+int main() {
+    testVec3();
+    testImageBasics();
+    testRay();
+    testCamera();
+    testSphere();
+    std::cout << "All unit tests passed.\n";
+
+    bool ok = true;
+    ok &= testGradient();
+    ok &= testGrayRamp();
+    ok &= testNaN();
+
+    return ok ? 0 : 1;
+}

@@ -1,4 +1,7 @@
 #pragma once
+#include<cmath>
+#include<cassert>
+#include"core/ray.h"
 #include "math/vec3.h"
 
 class Camera {
@@ -14,7 +17,7 @@ public:
 		assert(imageWidth > 0 && imageHeight > 0);
 		double aspectRatio = static_cast<double>(imageWidth) / imageHeight;
 		double vfovtheta = vfovDegrees * kPi / 180.0;
-		double viewportHeight = 2.0 * tan(vfovtheta / 2.0);
+		double viewportHeight = 2.0 * std::tan(vfovtheta / 2.0);
 		double viewportWidth = aspectRatio * viewportHeight;
 		horizontal = Vec3(viewportWidth, 0, 0);
 		vertical = Vec3(0, viewportHeight, 0);
