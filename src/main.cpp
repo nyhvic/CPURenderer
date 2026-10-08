@@ -5,6 +5,7 @@
 #include"core/camera.h"
 #include"geometry/hit.h"
 #include"geometry/sphere.h"
+#include"geometry/triangle.h"
 #include"image/image.h"
 
 constexpr int kRenderWidth = 400;
@@ -17,6 +18,7 @@ static bool save(Image const& image, std::string const& filename);
 static bool renderScene();
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
+static bool hitScene(const Ray& ray, const std::vector<Sphere>& spheres, const std::vector<Triangle>& triangles, double tMin, double tMax, HitRecord& rec);
 
 static bool save(Image const& image, std::string const& filename) {
     std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
@@ -32,7 +34,15 @@ static bool renderScene() {
 	Image image(kRenderWidth, kRenderHeight);
 	Camera camera(kVFovDegrees, kRenderWidth, kRenderHeight);
 
-	std::vector<Sphere> spheres = { Sphere(Point3(0, 0, -1), 0.5),Sphere(Point3(0, -100, -1), 100) }; // A sphere in front of the camera, and a large sphere as the ground
+    std::vector<Sphere> spheres = {
+    Sphere(Point3(0, 0, -1), 0.5)   // sphere in front of camera
+    };
+
+    std::vector<Triangle> triangles = {
+		Triangle(Point3(-5, -0.5, 0), Point3(5, -0.5, 0),   Point3(5, -0.5, -10)), // floor triangle
+		Triangle(Point3(-5, -0.5, 0), Point3(5, -0.5, -10), Point3(-5, -0.5, -10)), // floor triangle
+		Triangle(Point3(-1, -0.5, -1.5), Point3(1, -0.5, -1.5), Point3(0, 0.5, -1.5)) // triangle in front of camera, behind of sphere
+    };
 	
     for(int y=0; y<kRenderHeight; ++y) {
         for (int x = 0; x < kRenderWidth; ++x) {
@@ -41,20 +51,8 @@ static bool renderScene() {
             Ray ray = camera.generateRay(x + 0.5, y + 0.5); // +0.5 to sample at pixel center
             HitRecord rec;
             
-            //for multiple spheres
-            bool hit = false;
-            double closestT = kTMax;
-            Vec3 hitnormal;
-
-            for (const Sphere& sphere : spheres) {
-                // it seems dirty, split into functions later 
-                if (!sphere.intersect(ray, kTMin, kTMax, rec)) continue;
-				hit = true;
-                if (closestT < rec.t) continue;
-				closestT = rec.t;
-				hitnormal = rec.normal;
-            }
-			image.at(x, y) = hit ? normalToColor(hitnormal) : skyColor(ray);
+			bool hit = hitScene(ray, spheres, triangles, kTMin, kTMax, rec);
+			image.at(x, y) = hit ? normalToColor(rec.normal) : skyColor(ray);
         }
     }
     return save(image, "render.ppm");
@@ -68,6 +66,26 @@ static Color skyColor(const Ray& ray) {
 static Color normalToColor(const Vec3& normal) {
 	// just to see sphere's normal, and map to RGB color
 	return 0.5 * (normal + Color(1, 1, 1));
+}
+
+static bool hitScene(const Ray& ray, const std::vector<Sphere>& spheres, const std::vector<Triangle>& triangles, double tMin, double tMax, HitRecord& rec) {
+    // split into function, can handle multiple objects
+	// instead of tMin, tMax, we can use global kTMax, kTMin, but for flexibility, we keep them as parameters
+    bool hit = false;
+    double closestT = tMax;
+
+    for (const Sphere& sphere : spheres) {
+        if (!sphere.intersect(ray, tMin, closestT, rec)) continue;
+        // updating closestT and passing tMax as closestT can keep closest intersection
+        hit = true;
+        closestT = rec.t;
+    }
+    for (const Triangle& triangle : triangles) {
+        if (!triangle.intersect(ray, tMin, closestT, rec)) continue;
+        hit = true;
+        closestT = rec.t;
+    }
+    return hit;
 }
 
 int main() {

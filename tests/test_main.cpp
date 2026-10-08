@@ -17,6 +17,7 @@
 #include "core/camera.h"
 #include "geometry/hit.h"
 #include "geometry/sphere.h"
+#include "geometry/triangle.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -329,6 +330,108 @@ static void testSphere() {
 }
 
 // ---------------------------------------------------------------------------
+// Triangle
+// ---------------------------------------------------------------------------
+
+// 기준 삼각형: z = -2 평면, 카메라(+z 쪽)에서 볼 때 반시계 방향 → 법선 (0, 0, 1)
+// 정면 / 빗나감(u<0, u+v>1, 멀리) / 평행 / 뒤쪽 / tMax 초과 / 뒷면(양면) /
+// 꼭짓점·변 위(경계 포함) / 사각형 대각선(공유 변의 틈 검사)
+static void testTriangle() {
+    Triangle tri(Point3(-1, -1, -2), Point3(1, -1, -2), Point3(0, 1, -2));
+    Ray forward(Point3(0, 0, 0), Vec3(0, 0, -1));
+
+    // 정면 교차
+    {
+        HitRecord rec;
+        assert(tri.intersect(forward, 1e-4, kInf, rec));
+        assert(approx(rec.t, 2.0));
+        assert(approx(rec.hitPoint, Point3(0, 0, -2)));
+        assert(approx(rec.normal, Vec3(0, 0, 1)));   // (0,0,-1)이면 외적 순서 반대
+        assert(approx(length(rec.normal), 1.0));
+    }
+
+    // 빗나감 (삼각형 평면에는 닿지만 바깥) → false, rec 그대로
+    {
+        HitRecord rec;
+        rec.t = 123.0;
+        Ray diag(Point3(0, 0, 0), normalize(Vec3(1, 1, -1)));    // z=-2 에서 (2, 2)
+        assert(!tri.intersect(diag, 1e-4, kInf, rec));
+        assert(approx(rec.t, 123.0));
+    }
+
+    // 왼쪽 변 바깥 (u < 0 쪽) / 오른쪽 빗변 바깥 (u + v > 1 쪽)
+    {
+        HitRecord rec;
+        Ray leftOut(Point3(-0.8, 0.8, 0), Vec3(0, 0, -1));
+        Ray rightOut(Point3(0.8, 0.8, 0), Vec3(0, 0, -1));
+        assert(!tri.intersect(leftOut, 1e-4, kInf, rec));
+        assert(!tri.intersect(rightOut, 1e-4, kInf, rec));
+    }
+
+    // 평행 (det ≈ 0)
+    {
+        HitRecord rec;
+        Ray parallel(Point3(0, 0, -1), Vec3(1, 0, 0));
+        assert(!tri.intersect(parallel, 1e-4, kInf, rec));
+    }
+
+    // 삼각형이 레이 뒤쪽 (t < 0)
+    {
+        HitRecord rec;
+        Ray away(Point3(0, 0, 0), Vec3(0, 0, 1));
+        assert(!tri.intersect(away, 1e-4, kInf, rec));
+    }
+
+    // tMax 가 교차 거리(2)보다 작음 → false, rec 그대로
+    {
+        HitRecord rec;
+        rec.t = 123.0;
+        assert(!tri.intersect(forward, 1e-4, 1.0, rec));
+        assert(approx(rec.t, 123.0));
+    }
+
+    // 뒷면에서 → 양면이므로 true. 법선은 기하 법선 그대로 (0,0,1)
+    {
+        HitRecord rec;
+        Ray fromBehind(Point3(0, 0, -3), Vec3(0, 0, 1));
+        assert(tri.intersect(fromBehind, 1e-4, kInf, rec));
+        assert(approx(rec.t, 1.0));
+        assert(approx(rec.normal, Vec3(0, 0, 1)));
+    }
+
+    // 경계 포함: 꼭짓점 v1 위, 아래 변의 중점 위 → true
+    {
+        HitRecord rec;
+        Ray atVertex(Point3(1, -1, 0), Vec3(0, 0, -1));
+        Ray atEdge(Point3(0, -1, 0), Vec3(0, 0, -1));
+        assert(tri.intersect(atVertex, 1e-4, kInf, rec));
+        assert(tri.intersect(atEdge, 1e-4, kInf, rec));
+    }
+
+    // 사각형 바닥(삼각형 2개)의 공유 대각선 → 최소 한쪽은 맞아야 함 (틈 없음)
+    // 두 삼각형 모두 위에서 볼 때 반시계 → 법선 +y
+    {
+        Triangle floorA(Point3(-5, -0.5, 0), Point3(5, -0.5, 0), Point3(5, -0.5, -10));
+        Triangle floorB(Point3(-5, -0.5, 0), Point3(5, -0.5, -10), Point3(-5, -0.5, -10));
+
+        Ray down(Point3(0, 1, -5), Vec3(0, -1, 0));   // 대각선의 중점 (0, -0.5, -5)
+        HitRecord recA, recB;
+        bool hitA = floorA.intersect(down, 1e-4, kInf, recA);
+        bool hitB = floorB.intersect(down, 1e-4, kInf, recB);
+        assert(hitA || hitB);
+
+        // 각 삼각형 내부를 맞혀서 법선 방향 확인
+        HitRecord rec;
+        assert(floorA.intersect(Ray(Point3(3, 1, -1), Vec3(0, -1, 0)), 1e-4, kInf, rec));
+        assert(approx(rec.normal, Vec3(0, 1, 0)));
+        assert(floorB.intersect(Ray(Point3(-3, 1, -9), Vec3(0, -1, 0)), 1e-4, kInf, rec));
+        assert(approx(rec.normal, Vec3(0, 1, 0)));
+    }
+
+    std::cout << "[pass] Triangle\n";
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 int main() {
@@ -337,6 +440,7 @@ int main() {
     testRay();
     testCamera();
     testSphere();
+    testTriangle();
     std::cout << "All unit tests passed.\n";
 
     bool ok = true;
