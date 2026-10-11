@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <cassert>
+#include<algorithm>
 
 inline constexpr double kPi = 3.14159265358979323846;
 
@@ -116,4 +117,12 @@ inline Vec3 normalize(Vec3 const& v) {
 	double len = length(v);
 	assert(len != 0);
 	return v / len;
+}
+
+inline Vec3 componentMin(const Vec3& u, const Vec3& v) {
+	return {std::min(u.x, v.x), std::min(u.y, v.y), std::min(u.z, v.z)};
+}
+
+inline Vec3 componentMax(const Vec3& u, const Vec3& v) {
+	return { std::max(u.x, v.x), std::max(u.y, v.y), std::max(u.z, v.z) };
 }

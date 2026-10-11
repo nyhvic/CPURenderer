@@ -1,12 +1,15 @@
 #include<iostream>
 #include<limits>
 #include<string>
+#include<chrono>
 #include"core/ray.h"
 #include"core/camera.h"
 #include"geometry/hit.h"
 #include"geometry/sphere.h"
 #include"geometry/triangle.h"
 #include"image/image.h"
+#include"geometry/mesh_gen.h"
+#include"util/timer.h"
 
 constexpr int kRenderWidth = 400;
 constexpr int kRenderHeight = 225;
@@ -43,7 +46,14 @@ static bool renderScene() {
 		Triangle(Point3(-5, -0.5, 0), Point3(5, -0.5, -10), Point3(-5, -0.5, -10)), // floor triangle
 		Triangle(Point3(-1, -0.5, -1.5), Point3(1, -0.5, -1.5), Point3(0, 0.5, -1.5)) // triangle in front of camera, behind of sphere
     };
-	
+
+	std::vector<Triangle> sphereMesh = makeUvSphereMesh(32, 16, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-0
+    //std::vector<Triangle> sphereMesh = makeUvSphereMesh(64, 32, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-1
+    //std::vector<Triangle> sphereMesh = makeUvSphereMesh(128, 64, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-2
+
+
+    triangles.insert(triangles.end(), sphereMesh.begin(), sphereMesh.end());
+	ScopedTimer timer("Render");
     for(int y=0; y<kRenderHeight; ++y) {
         for (int x = 0; x < kRenderWidth; ++x) {
             // Render pixel (x, y)

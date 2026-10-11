@@ -1,6 +1,7 @@
 #pragma once
 #include "core/ray.h"
 #include "geometry/hit.h"
+#include "accel/aabb.h"
 #include<cmath>
 
 struct Triangle {
@@ -35,5 +36,17 @@ struct Triangle {
 		rec.hitPoint = ray.at(rec.t);
 		rec.normal = normalize(cross(edge1, edge2));
 		return true;
+	}
+
+	AABB bounds() const {
+		AABB box;
+		box.expand(v0);
+		box.expand(v1);
+		box.expand(v2);
+		return box;
+	}
+
+	Point3 centroid() const {
+		return (v0 + v1 + v2) / 3.0;
 	}
 };

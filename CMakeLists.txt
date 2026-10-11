@@ -29,6 +29,8 @@ endfunction()
 # ===========================================================================
 add_library(renderer_core STATIC
     src/image/image.cpp
+    src/geometry/mesh_gen.cpp
+    src/accel/bvh.cpp
 )
 
 # PUBLIC: propagated to every target that links renderer_core.
