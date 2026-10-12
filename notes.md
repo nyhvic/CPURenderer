@@ -1,0 +1,31 @@
+## BVH (Bounding Volume Hierarchy)
+
+### 왜 쓰나
+충돌, 레이 intersection에 사용할 좀 빠른 자료구조
+레이당 약 O(log N) (linear - O(N))
+
+### 구조
+- 이진 트리. 각 노드는 자기 아래 삼각형 전체를 감싸는 AABB를 가짐
+- 리프: 일정 개수 삼각형(최적화? 2~4 임의로 설정) 
+- 배열 노드 구조가 GPU에 유리하다!
+- 삼각형은 빌드 후 리프 순서로 재배열해서 복사 → 리프 삼각형이 메모리에 연속
+
+### 빌드 (median split)
+1. 노드에 해당하는 삼각형들의 중심 축 계산
+2. 중심 축에서 중앙값 뽑아 작은쪽이 left, 큰 쪽이 right
+3. left, right에 대해 반복
+4. leaf는 미리 설정한 개수만큼의 삼각형
+- 비용: O(N log N), 깊이 최대 ⌈log N⌉
+
+### 순회
+1. 스택으로부터 노드의 AABB slab test
+2. intersection 없으면 continue
+3. intersection 있다면 하위 노드 AABB or leaf 삼각형 intersection
+
+자세한건 코드 참조
+
+
+### 한계 / 다음(TODO?)
+- median split은 개수만 반으로 나눠서 자식 박스가 겹칠 수 있음 → SAH (표면적 기반 비용으로 분할 위치 선택)
+- 가까운 자식부터 순회하면 closestT가 빨리 줄어 더 많이 건너뜀
+- DXR의 BLAS가 이 역할을 하드웨어/드라이버에서 처리  
