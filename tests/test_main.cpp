@@ -529,7 +529,7 @@ static void testAabb() {
     {
         AABB box(Point3(-1, -1, -1), Point3(1, 1, 1));
         auto hits = [&box](Ray const& ray, double tMin, double tMax) {
-            return box.intersectBranchless(ray, inverseDirection(ray), tMin, tMax);
+            return box.intersect(ray, inverseDirection(ray), tMin, tMax);
             };
 
         assert(hits(Ray(Point3(0, 0, 5), Vec3(0, 0, -1)), 1e-4, kInf));   // 정면 관통
@@ -550,7 +550,7 @@ static void testAabb() {
     {
         AABB flat(Point3(-1, 0, -1), Point3(1, 0, 1));
         Ray down(Point3(0, 1, 0), Vec3(0, -1, 0));
-        assert(flat.intersectBranchlessWithTernary(down, inverseDirection(down), 1e-4, kInf));
+        assert(flat.intersect(down, inverseDirection(down), 1e-4, kInf));
     }
 
     std::cout << "[pass] AABB\n";

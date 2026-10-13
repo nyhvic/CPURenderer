@@ -49,40 +49,8 @@ struct AABB {
 	}
 
 	bool intersect(const Ray& ray, const Vec3& invDir, double tMin, double tMax) const {
-		// slab method for ray-AABB intersection
-		double tEntry = tMin;
-		double tExit = tMax;
-		for (int i = 0; i < 3; ++i) {
-			// ray : ray.origin + t * ray.direction
-			// [t[0],t[1]] : the interval of t for which the ray intersects the slab in dimension i
-			double t0 = (min[i] - ray.origin[i]) * invDir[i];
-			double t1 = (max[i] - ray.origin[i]) * invDir[i];
-			if (invDir[i] < 0.0) std::swap(t0, t1);
-			tEntry = std::max(tEntry, t0);
-			tExit = std::min(tExit, t1);
-			if (tEntry > tExit) return false;
-		}
-		return true;
-	}
-
-	bool intersectBranchless(const Ray& ray, const Vec3& invDir, double tMin, double tMax) const {
-		// branchless slab method for ray-AABB intersection, nan unsafe
-		double tEntry = tMin;
-		double tExit = tMax;
-		for (int i = 0; i < 3; ++i) {
-			double t0 = (min[i] - ray.origin[i]) * invDir[i];
-			double t1 = (max[i] - ray.origin[i]) * invDir[i];
-			// branchless swap
-			double tMinDim = std::min(t0, t1);
-			double tMaxDim = std::max(t0, t1);
-			tEntry = std::max(tEntry, tMinDim);
-			tExit = std::min(tExit, tMaxDim);
-		}
-		return tEntry <= tExit;
-	}
-
-	bool intersectBranchlessWithTernary(const Ray& ray, const Vec3& invDir, double tMin, double tMax) const {
 		// branchless slab method for ray-AABB intersection, nan safe same as intersect, but ternary operator may make branch operation
+		// render time was almost same as branchless
 		double tEntry = tMin;
 		double tExit = tMax;
 		for (int i = 0; i < 3; ++i) {

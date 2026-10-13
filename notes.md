@@ -1,3 +1,9 @@
+## Branchless Programming
+
+### 왜
+- 조건문, 조건 루프 없애고 CPU branch operation 최소화해 성능 향상하는 기법.  
+- AABB slab test(intersection) 코드에 사용.  
+
 ## BVH (Bounding Volume Hierarchy)
 
 ### 왜 쓰나
@@ -20,7 +26,8 @@
 ### 순회
 1. 스택으로부터 노드의 AABB slab test
 2. intersection 없으면 continue
-3. intersection 있다면 하위 노드 AABB or leaf 삼각형 intersection
+3. intersection 있다면 하위 노드 AABB or leaf일경우 삼각형 intersection
+4. nearest child 우선 순회하도록 최적화, ray 방향 이용해서 야매로 nearest node 찾기
 
 자세한건 코드 참조
 

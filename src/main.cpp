@@ -45,8 +45,8 @@ static bool renderScene() {
     };
 
 	//std::vector<Triangle> sphereMesh = makeUvSphereMesh(32, 16, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-0
-    //std::vector<Triangle> sphereMesh = makeUvSphereMesh(64, 32, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-1
-    std::vector<Triangle> sphereMesh = makeUvSphereMesh(128, 64, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-2
+    std::vector<Triangle> sphereMesh = makeUvSphereMesh(64, 32, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-1
+    //std::vector<Triangle> sphereMesh = makeUvSphereMesh(128, 64, 0.5, Point3(1.4, 0, -1.2)); // UV sphere mesh test-2
 
     triangles.insert(triangles.end(), sphereMesh.begin(), sphereMesh.end());
 

@@ -10,6 +10,7 @@ struct BVHNode {
 	int leftChild = 0;
 	int firstPrim = 0;
 	int primCount = 0;
+	int splitAxis = 0; // for intersection traversal optimization
 
 	bool isLeaf() const {
 		return primCount > 0;

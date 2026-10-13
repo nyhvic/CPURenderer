@@ -57,6 +57,8 @@ void BVH::buildNode(int nodeIndex, int start, int end, const std::vector<AABB>& 
 		centroidBounds.expand(primCentroids[primIndices[i]]);
 	}
 	int axis = centroidBounds.longestAxis();
+	nodes[nodeIndex].splitAxis = axis;
+
 	if (centroidBounds.extent()[axis] == 0) {
 		// All centroids are the same along this axis, create a leaf node
 		nodes[nodeIndex].firstPrim = start;
@@ -83,6 +85,8 @@ bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) co
 	if (nodes.empty()) return false;
 
 	Vec3 invDir(1.0 / ray.direction.x, 1.0 / ray.direction.y, 1.0 / ray.direction.z);
+	int dirIsNeg[3] = { invDir.x < 0, invDir.y < 0, invDir.z < 0 };
+
 	bool hit = false;
 	double closestT = tMax;
 
@@ -105,8 +109,9 @@ bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) co
 		}
 		else {
 			assert(stackSize + 2 <= 64); // ensure we don't overflow the stack)
-			stack[stackSize++] = node.leftChild;
-			stack[stackSize++] = node.leftChild + 1;
+			stack[stackSize++] = node.leftChild + 1 - dirIsNeg[node.splitAxis]; // push the child opposite to the ray direction first
+			stack[stackSize++] = node.leftChild + dirIsNeg[node.splitAxis]; // push the child in the direction of the ray
+
 		}
 	}
 	return hit;
