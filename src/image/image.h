@@ -30,3 +30,5 @@ public:
 };
 
 bool writePPM(const Image& image, const std::string& path);
+bool writePFM(const Image& image, const std::string& path);
+bool readPFM(const std::string& path, Image& out);

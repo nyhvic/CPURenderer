@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 #include <random>
+#include <cstdint>
+#include <fstream>
 
 #include "math/vec3.h"
 #include "image/image.h"
@@ -23,6 +25,7 @@
 #include "geometry/mesh_gen.h"
 #include "accel/aabb.h"
 #include "accel/bvh.h"
+#include "util/rng.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -46,7 +49,7 @@ static bool approx(Vec3 const& a, Vec3 const& b, double eps = 1e-9) {
 }
 
 // output/ 에 PPM 저장 후 경로 출력, 실패 시 false
-static bool save(Image const& image, std::string const& filename) {
+static bool savePPM(Image const& image, std::string const& filename) {
     std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
     if (!writePPM(image, path)) {
         std::cerr << "Failed to write: " << path << "\n";
@@ -188,7 +191,7 @@ static bool testGradient() {
             img.at(x, y) = Color(r, g, 0.0);
         }
     }
-    return save(img, "gradient.ppm");
+    return savePPM(img, "gradient.ppm");
 }
 
 // 회색 계단 11칸 — 감마가 맞으면 밝기가 눈으로 보기에 고르게 증가
@@ -202,7 +205,7 @@ static bool testGrayRamp() {
             img.at(x, y) = Color(v, v, v);
         }
     }
-    return save(img, "gray_ramp.ppm");
+    return savePPM(img, "gray_ramp.ppm");
 }
 
 // NaN 블록 — 회색 배경 가운데 마젠타 사각형
@@ -219,7 +222,7 @@ static bool testNaN() {
         for (int x = cx - 10; x < cx + 10; ++x)
             img.at(x, y) = Color(nan, 0.0, 0.0);        // 한 채널만 NaN이어도 잡혀야 함
 
-    return save(img, "nan_test.ppm");
+    return savePPM(img, "nan_test.ppm");
 }
 
 // ---------------------------------------------------------------------------
@@ -993,6 +996,368 @@ static void testBvhIntersect() {
     std::cout << "[pass] BVH intersect\n";
 }
 
+
+struct Point2 {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// [0, 1)² 의 점들을 이미지에 찍기. 같은 픽셀에 여러 번 찍히면 밝아짐 (밀도 확인용)
+static void plotPoints2D(Image& image, std::vector<Point2> const& points,
+    Color const& color, double intensity = 0.35) {
+    int const w = image.getWidth();
+    int const h = image.getHeight();
+    for (Point2 const& p : points) {
+        int px = static_cast<int>(p.x * w);
+        int py = static_cast<int>((1.0 - p.y) * h);       // y 위쪽이 1 (수학 좌표처럼)
+        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+        image.at(px, py) += color * intensity;
+    }
+}
+
+// 칸별 개수를 막대 이미지로. 흰 가로선 = 기대값(균등이면 모든 막대가 이 근처)
+static bool plotHistogram(std::vector<int> const& counts, double expected,
+    std::string const& filename) {
+    constexpr int kBarWidth = 4;
+    constexpr int kHeight = 160;
+    int const bins = static_cast<int>(counts.size());
+    Image image(bins * kBarWidth, kHeight);
+
+    double const scale = (kHeight * 0.45) / expected;      // 기대값이 높이의 45% 지점
+    int const expectedRow = kHeight - 1 - static_cast<int>(expected * scale);
+
+    for (int b = 0; b < bins; ++b) {
+        int barHeight = static_cast<int>(counts[b] * scale);
+        for (int x = b * kBarWidth; x < (b + 1) * kBarWidth - 1; ++x) {
+            for (int y = kHeight - 1; y >= 0 && y >= kHeight - barHeight; --y) {
+                image.at(x, y) = Color(0.2, 0.5, 0.9);
+            }
+        }
+    }
+    for (int x = 0; x < image.getWidth(); ++x) {
+        if (expectedRow >= 0 && expectedRow < kHeight) image.at(x, expectedRow) = Color(1, 1, 1);
+    }
+    return savePPM(image, filename);
+}
+
+// 카이제곱 통계량: Σ (관측 - 기대)² / 기대
+static double chiSquare(std::vector<int> const& counts, double expected) {
+    double chi2 = 0.0;
+    for (int c : counts) {
+        double d = c - expected;
+        chi2 += d * d / expected;
+    }
+    return chi2;
+}
+
+// 피어슨 상관계수
+static double correlation(std::vector<double> const& a, std::vector<double> const& b) {
+    size_t const n = a.size();
+    double meanA = 0.0, meanB = 0.0;
+    for (size_t i = 0; i < n; ++i) { meanA += a[i]; meanB += b[i]; }
+    meanA /= n;
+    meanB /= n;
+
+    double cov = 0.0, varA = 0.0, varB = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double da = a[i] - meanA, db = b[i] - meanB;
+        cov += da * db;
+        varA += da * da;
+        varB += db * db;
+    }
+    return cov / std::sqrt(varA * varB);
+}
+
+// 비교용 나쁜 생성기: 32비트 LCG의 하위 8비트만 사용 → 주기 256, 격자 패턴
+struct BadLcg {
+    uint32_t state = 12345;
+    double next() {
+        state = state * 1103515245u + 12345u;
+        return (state & 0xFFu) / 256.0;
+    }
+};
+
+// 정답값 / 재현성 / 수열 독립성 / 범위 / 평균·분산 / 카이제곱 / 연속 쌍 상관 / 수열 간 상관
+static void testRng() {
+    // 정답값: pcg-random.org 데모 (seed 42, sequence 54)
+    {
+        PCG32 rng(42, 54);
+        uint32_t const expected[] = { 0xa15c02b7u, 0x7b47f409u, 0xba1d3330u,
+                                      0x83d2f293u, 0xbfa4784bu, 0xcbed606eu };
+        for (uint32_t e : expected) assert(rng.nextUint32() == e);
+    }
+
+    // 재현성: 같은 시드 + 같은 수열 → 같은 수열
+    {
+        PCG32 a(2026, 7), b(2026, 7);
+        for (int i = 0; i < 1000; ++i) assert(a.nextUint32() == b.nextUint32());
+    }
+
+    // 수열 독립성: 시드가 같아도 수열 번호가 다르면 다른 값
+    {
+        PCG32 a(2026, 0), b(2026, 1);
+        int same = 0;
+        for (int i = 0; i < 1000; ++i) {
+            if (a.nextUint32() == b.nextUint32()) ++same;
+        }
+        assert(same < 5);
+    }
+
+    // 분포 검사용 샘플
+    constexpr int kN = 100000;
+    std::vector<double> samples(kN);
+    {
+        PCG32 rng(12345, 0);
+        for (double& s : samples) s = rng.nextDouble();
+    }
+
+    // 범위 [0, 1)
+    for (double s : samples) assert(s >= 0.0 && s < 1.0);
+
+    // 평균 1/2, 분산 1/12
+    {
+        double mean = 0.0;
+        for (double s : samples) mean += s;
+        mean /= kN;
+
+        double var = 0.0;
+        for (double s : samples) var += (s - mean) * (s - mean);
+        var /= (kN - 1);
+
+        assert(std::fabs(mean - 0.5) < 0.005);              // 평균의 표준오차 ≈ 0.0009
+        assert(std::fabs(var - 1.0 / 12.0) < 0.002);        // 분산 추정의 표준오차 ≈ 0.00024
+    }
+
+    // 카이제곱: 64칸, 자유도 63 → 정상이면 63 근처, 100 초과면 고르지 않음
+    {
+        constexpr int kBins = 64;
+        std::vector<int> counts(kBins, 0);
+        for (double s : samples) ++counts[static_cast<int>(s * kBins)];
+        double chi2 = chiSquare(counts, static_cast<double>(kN) / kBins);
+        std::cout << "  rng chi-square (64 bins, dof 63): " << chi2 << "\n";
+        assert(chi2 < 100.0);
+    }
+
+    // 연속 쌍 (x_i, x_i+1) 상관 ≈ 0
+    {
+        std::vector<double> a(samples.begin(), samples.end() - 1);
+        std::vector<double> b(samples.begin() + 1, samples.end());
+        double r = correlation(a, b);
+        std::cout << "  rng lag-1 correlation: " << r << "\n";
+        assert(std::fabs(r) < 0.015);                        // 표준오차 ≈ 1/sqrt(N) ≈ 0.003
+    }
+
+    // 수열 0 과 수열 1 의 같은 위치 값 상관 ≈ 0
+    {
+        PCG32 s0(777, 0), s1(777, 1);
+        std::vector<double> a(kN), b(kN);
+        for (int i = 0; i < kN; ++i) { a[i] = s0.nextDouble(); b[i] = s1.nextDouble(); }
+        double r = correlation(a, b);
+        std::cout << "  rng stream correlation: " << r << "\n";
+        assert(std::fabs(r) < 0.015);
+    }
+
+    std::cout << "[pass] RNG\n";
+}
+
+// 눈으로 확인하는 이미지들
+static bool testRngImages() {
+    bool ok = true;
+    constexpr int kSize = 256;
+    constexpr int kPoints = 20000;
+
+    // (u, v) 산점도
+    {
+        PCG32 rng(1, 0);
+        std::vector<Point2> pts(kPoints);
+        for (Point2& p : pts) { p.x = rng.nextDouble(); p.y = rng.nextDouble(); }
+        Image img(kSize, kSize);
+        plotPoints2D(img, pts, Color(1, 1, 1));
+        ok &= savePPM(img, "rng_scatter.ppm");
+    }
+
+    // 연속 쌍 (x_i, x_i+1)
+    {
+        PCG32 rng(2, 0);
+        std::vector<Point2> pts(kPoints);
+        double prev = rng.nextDouble();
+        for (Point2& p : pts) {
+            double cur = rng.nextDouble();
+            p.x = prev;
+            p.y = cur;
+            prev = cur;
+        }
+        Image img(kSize, kSize);
+        plotPoints2D(img, pts, Color(1, 1, 1));
+        ok &= savePPM(img, "rng_pairs.ppm");
+    }
+
+    // 수열 0 (빨강) / 수열 1 (초록), 같은 시드
+    {
+        PCG32 s0(3, 0), s1(3, 1);
+        std::vector<Point2> p0(kPoints / 2), p1(kPoints / 2);
+        for (Point2& p : p0) { p.x = s0.nextDouble(); p.y = s0.nextDouble(); }
+        for (Point2& p : p1) { p.x = s1.nextDouble(); p.y = s1.nextDouble(); }
+        Image img(kSize, kSize);
+        plotPoints2D(img, p0, Color(1, 0, 0), 0.6);
+        plotPoints2D(img, p1, Color(0, 1, 0), 0.6);
+        ok &= savePPM(img, "rng_streams.ppm");
+    }
+
+    // 히스토그램 64칸
+    {
+        constexpr int kN = 100000;
+        constexpr int kBins = 64;
+        PCG32 rng(4, 0);
+        std::vector<int> counts(kBins, 0);
+        for (int i = 0; i < kN; ++i) ++counts[static_cast<int>(rng.nextDouble() * kBins)];
+        ok &= plotHistogram(counts, static_cast<double>(kN) / kBins, "rng_histogram.ppm");
+    }
+
+    // 비교용: 나쁜 생성기의 연속 쌍 → 격자 패턴
+    {
+        BadLcg bad;
+        std::vector<Point2> pts(kPoints);
+        double prev = bad.next();
+        for (Point2& p : pts) {
+            double cur = bad.next();
+            p.x = prev;
+            p.y = cur;
+            prev = cur;
+        }
+        Image img(kSize, kSize);
+        plotPoints2D(img, pts, Color(1, 0.6, 0.2));
+        ok &= savePPM(img, "rng_bad_lcg_pairs.ppm");
+    }
+
+    return ok;
+}
+
+
+// ---------------------------------------------------------------------------
+// PFM
+// ---------------------------------------------------------------------------
+
+static std::string outputPath(const std::string& filename) {
+    return std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
+}
+
+// readPFM 을 거치지 않고 파일의 float 데이터를 순서 그대로 읽기 (헤더는 건너뜀)
+static std::vector<float> readRawPfmFloats(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    assert(file);
+
+    std::string magic;
+    int width = 0, height = 0;
+    double scale = 0.0;
+    file >> magic >> width >> height >> scale;
+    assert(magic == "PF" && scale < 0.0);
+    file.get();                                            // 헤더 뒤 개행 1바이트
+
+    std::vector<float> data(static_cast<size_t>(width) * height * 3);
+    file.read(reinterpret_cast<char*>(data.data()),
+        static_cast<std::streamsize>(data.size() * sizeof(float)));
+    assert(file);
+    return data;
+}
+
+// 왕복 / 방향(파일 바이트 직접 확인) / 값 보존(1 초과, 음수, NaN) / 실패 시 out 유지 / 잘못된 파일 거부
+static void testPfm() {
+    // 왕복: 픽셀마다 다른 값, 정사각형 아닌 크기
+    {
+        constexpr int kW = 4, kH = 3;
+        Image src(kW, kH);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                src.at(x, y) = Color(x, y, x * 10 + y);
+            }
+        }
+        assert(savePFM(src, "pfm_roundtrip.pfm"));
+
+        Image dst(1, 1);
+        assert(readPFM(outputPath("pfm_roundtrip.pfm"), dst));
+        assert(dst.getWidth() == kW && dst.getHeight() == kH);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                assert(approx(dst.at(x, y), src.at(x, y), 1e-6));
+            }
+        }
+    }
+
+    // 방향: 파일에는 아래 행부터 → 첫 float 3개 = 왼쪽 아래, 마지막 행 첫 픽셀 = 왼쪽 위
+    // (왕복 테스트는 쓰기·읽기가 둘 다 뒤집혀도 통과하므로 바이트를 직접 확인)
+    {
+        constexpr int kW = 3, kH = 2;
+        Image img(kW, kH);
+        img.at(0, 0) = Color(10, 20, 30);             // 왼쪽 위
+        img.at(0, kH - 1) = Color(1, 2, 3);                // 왼쪽 아래
+        img.at(kW - 1, 0) = Color(7, 8, 9);                // 오른쪽 위
+        assert(savePFM(img, "pfm_orientation.pfm"));
+
+        std::vector<float> raw = readRawPfmFloats(outputPath("pfm_orientation.pfm"));
+        assert(raw.size() == static_cast<size_t>(kW * kH * 3));
+
+        assert(raw[0] == 1.0f && raw[1] == 2.0f && raw[2] == 3.0f);
+
+        const size_t top = static_cast<size_t>(kH - 1) * kW * 3;          // 마지막 행 = 이미지 맨 위
+        assert(raw[top] == 10.0f && raw[top + 1] == 20.0f && raw[top + 2] == 30.0f);
+
+        const size_t topRight = top + static_cast<size_t>(kW - 1) * 3;    // 행 안에서는 왼쪽 → 오른쪽
+        assert(raw[topRight] == 7.0f && raw[topRight + 1] == 8.0f && raw[topRight + 2] == 9.0f);
+    }
+
+    // 값 보존: 클램프·감마 없음, NaN 그대로
+    {
+        Image img(4, 1);
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        img.at(0, 0) = Color(5.0, 100.0, 0.25);            // 1 초과
+        img.at(1, 0) = Color(-1.0, -0.5, 0.0);             // 음수, 0
+        img.at(2, 0) = Color(nan, 1.0, 2.0);               // NaN
+        img.at(3, 0) = Color(1e-7, 65504.0, 0.1);          // 아주 작은 값 / 큰 값
+        assert(savePFM(img, "pfm_values.pfm"));
+
+        Image dst(1, 1);
+        assert(readPFM(outputPath("pfm_values.pfm"), dst));
+        assert(approx(dst.at(0, 0), Color(5.0, 100.0, 0.25), 1e-6));
+        assert(approx(dst.at(1, 0), Color(-1.0, -0.5, 0.0), 1e-6));
+        assert(std::isnan(dst.at(2, 0).x));
+        assert(approx(dst.at(2, 0).y, 1.0, 1e-6) && approx(dst.at(2, 0).z, 2.0, 1e-6));
+        // float 정밀도: 상대 오차 약 6e-8
+        assert(std::fabs(dst.at(3, 0).x - 1e-7) < 1e-13);
+        assert(approx(dst.at(3, 0).y, 65504.0, 1e-9));
+        assert(std::fabs(dst.at(3, 0).z - 0.1) < 1e-8);
+    }
+
+    // 실패하면 out 그대로 / 잘못된 파일 거부
+    {
+        Image keep(2, 2);
+        keep.at(1, 1) = Color(0.5, 0.5, 0.5);
+
+        // 없는 파일
+        assert(!readPFM(outputPath("pfm_does_not_exist.pfm"), keep));
+        assert(keep.getWidth() == 2 && keep.getHeight() == 2);
+        assert(approx(keep.at(1, 1), Color(0.5, 0.5, 0.5)));
+
+        // PPM 파일 (매직 넘버 P3)
+        assert(savePPM(keep, "pfm_not_a_pfm.ppm"));
+        assert(!readPFM(outputPath("pfm_not_a_pfm.ppm"), keep));
+        assert(approx(keep.at(1, 1), Color(0.5, 0.5, 0.5)));
+
+        // 데이터가 잘린 파일: 헤더는 4×3 인데 float 는 1행 분량만
+        {
+            std::ofstream file(outputPath("pfm_truncated.pfm"), std::ios::binary);
+            file << "PF\n4 3\n-1.0\n";
+            float row[4 * 3] = {};
+            file.write(reinterpret_cast<const char*>(row), sizeof(row));
+        }
+        assert(!readPFM(outputPath("pfm_truncated.pfm"), keep));
+        assert(keep.getWidth() == 2 && keep.getHeight() == 2);
+        assert(approx(keep.at(1, 1), Color(0.5, 0.5, 0.5)));
+    }
+
+    std::cout << "[pass] PFM\n";
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -1005,14 +1370,18 @@ int main() {
     testTriangle();
     testAabb();
     testMeshGen();
+    testPfm();
 	testBvhBuild();
 	testBvhIntersect();
+    testRng();
+
     std::cout << "All unit tests passed.\n";
 
     bool ok = true;
     ok &= testGradient();
     ok &= testGrayRamp();
     ok &= testNaN();
+    ok &= testRngImages();
 
     return ok ? 0 : 1;
 }
