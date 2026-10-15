@@ -1,11 +1,11 @@
 #include<iostream>
 #include<limits>
 #include<string>
-#include<chrono>
+#include<atomic>
+#include<thread>
 #include"core/ray.h"
 #include"core/camera.h"
 #include"geometry/hit.h"
-#include"geometry/sphere.h"
 #include"geometry/triangle.h"
 #include"image/image.h"
 #include"geometry/mesh_gen.h"
@@ -19,13 +19,18 @@ constexpr double kVFovDegrees = 90.0;
 constexpr double kTMin = 1e-4;
 constexpr double kTMax = std::numeric_limits<double>::infinity();
 constexpr int kSamplesPerPixel = 32; //spp
+constexpr uint64_t kSeed = 42;
+constexpr unsigned kThreadCount = 9;
 
 static bool savePPM(const Image& image, const std::string& filename);
-static bool savePPMPFM(const Image& image, const std::string& filename);
+static bool savePFM(const Image& image, const std::string& filename);
 static bool renderScene();
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
 static bool hitScene(const Ray& ray, const BVH& bvh, double tMin, double tMax, HitRecord& rec);
+static Color renderPixel(int x, int y, const Camera& camera, const BVH& bvh, PCG32& rng);
+static void renderRows(Image& image, const Camera& camera, const BVH& bvh, std::atomic<int>& nextRow);
+static unsigned resolveThreadCount(unsigned requested);
 
 static bool savePPM(Image const& image, std::string const& filename) {
     std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
@@ -68,28 +73,23 @@ static bool renderScene() {
         bvh.build(triangles);
     }
 
+    
+
     { // render block
         ScopedTimer timer("Render");
-        for (int y = 0; y < kRenderHeight; ++y) {
-            for (int x = 0; x < kRenderWidth; ++x) {
-                // Render pixel (x, y)
-                // Generate a ray from the camera through the pixel and compute the color x spp times and sum
-                Color sum(0, 0, 0);
-
-                for (int i = 0; i < kSamplesPerPixel; ++i) {
-                    // pixel offset, without direction, only antialiasing
-                    double u = rng.nextDouble();
-                    double v = rng.nextDouble();
-                    Ray ray = camera.generateRay(x + u, y + v); // generates ray at random position in pixel
-                    HitRecord rec;
-
-                    bool hit = hitScene(ray, bvh, kTMin, kTMax, rec);
-                    sum += hit ? normalToColor(rec.normal) : skyColor(ray);
-                }
-
-                image.at(x, y) = sum / kSamplesPerPixel;
-            }
+        // Render pixel (x, y)
+        // Generate a ray from the camera through the pixel and compute the color x spp times and sum
+        // each thread render a single row
+        unsigned threadCount = resolveThreadCount(kThreadCount);
+        std::cout << "threads: " << threadCount << '\n';
+        std::atomic<int> nextRow{ 0 };
+        std::vector<std::thread> threads;
+        threads.reserve(threadCount);
+        for (unsigned i = 0; i < threadCount; ++i) {
+            threads.emplace_back(renderRows, std::ref(image), std::cref(camera),
+                std::cref(bvh), std::ref(nextRow));
         }
+        for (std::thread& t : threads) t.join();
     }
 
     bool good = true;
@@ -113,6 +113,38 @@ static bool hitScene(const Ray& ray, const BVH& bvh, double tMin, double tMax, H
     // if it is needed, TODO : implement bvh for sphere  
     // idk why it uses separate function
     return bvh.intersect(ray, tMin, tMax, rec);
+}
+
+static Color renderPixel(int x, int y, const Camera& camera, const BVH& bvh, PCG32& rng) {
+    Color sum(0, 0, 0);
+
+    for (int i = 0; i < kSamplesPerPixel; ++i) {
+        // random position inside pixel, only antialiasing
+        double u = rng.nextDouble();
+        double v = rng.nextDouble();
+        Ray ray = camera.generateRay(x + u, y + v); // generates ray at random position in pixel
+        HitRecord rec;
+
+        bool hit = hitScene(ray, bvh, kTMin, kTMax, rec);
+        sum += hit ? normalToColor(rec.normal) : skyColor(ray);
+    }
+    return sum / kSamplesPerPixel;
+}
+
+static void renderRows(Image& image, const Camera& camera, const BVH& bvh, std::atomic<int>& nextRow) {
+    while (true) {
+        int y = nextRow.fetch_add(1);
+        if (y >= kRenderHeight)return;
+        for (int x = 0; x < kRenderWidth; ++x) {
+            PCG32 rng(kSeed, static_cast<uint64_t>(y) * kRenderWidth + x);
+            image.at(x, y) = renderPixel(x, y, camera, bvh, rng);
+        }
+    }
+}
+
+static unsigned resolveThreadCount(unsigned requested) {
+    if (requested > 0) return requested;
+    return std::thread::hardware_concurrency();
 }
 
 int main() {
