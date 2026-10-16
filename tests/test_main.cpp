@@ -14,6 +14,8 @@
 #include <random>
 #include <cstdint>
 #include <fstream>
+#include <filesystem>
+#include <sstream>
 
 #include "math/vec3.h"
 #include "image/image.h"
@@ -26,6 +28,7 @@
 #include "accel/aabb.h"
 #include "accel/bvh.h"
 #include "util/rng.h"
+#include "scene/obj_loader.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -53,6 +56,16 @@ static bool savePPM(Image const& image, std::string const& filename) {
     std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
     if (!writePPM(image, path)) {
         std::cerr << "Failed to write: " << path << "\n";
+        return false;
+    }
+    std::cout << "Wrote: " << path << "\n";
+    return true;
+}
+
+static bool savePFM(const Image& image, const std::string& filename) {
+    std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
+    if (!writePFM(image, path)) {
+        std::cerr << "Failed to write PFM : " << path << "\n";
         return false;
     }
     std::cout << "Wrote: " << path << "\n";
@@ -1358,6 +1371,227 @@ static void testPfm() {
     std::cout << "[pass] PFM\n";
 }
 
+
+// ---------------------------------------------------------------------------
+// OBJ
+// ---------------------------------------------------------------------------
+
+// 문자열을 OBJ 로 읽기
+static bool loadObjString(const std::string& text, ObjMesh& out) {
+    std::istringstream input(text);
+    return loadOBJ(input, out);
+}
+
+// 감기는 방향(CCW)으로 정해지는 면 법선 (Triangle::intersect 와 같은 정의)
+static Vec3 unitFaceNormal(const Triangle& tri) {
+    return normalize(cross(tri.v1 - tri.v0, tri.v2 - tri.v0));
+}
+
+static bool sameVertices(const Triangle& tri, const Point3& a, const Point3& b, const Point3& c) {
+    return approx(tri.v0, a) && approx(tri.v1, b) && approx(tri.v2, c);
+}
+
+// 삼각형 / 사각형 분할 / 다각형 fan / 면 형식 / 음수 인덱스 / 주석·무시할 줄 /
+// 큐브 법선 / usemtl / 잘못된 입력 / 실패 시 out 유지 / 파일 경로 버전
+static void testObjLoader() {
+    // 삼각형 하나: 꼭짓점 값, 감기는 방향 → 법선 +z
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 0 1 0\n"
+            "f 1 2 3\n", mesh));
+        assert(mesh.triangles.size() == 1);
+        assert(sameVertices(mesh.triangles[0], Point3(0, 0, 0), Point3(1, 0, 0), Point3(0, 1, 0)));
+        assert(approx(unitFaceNormal(mesh.triangles[0]), Vec3(0, 0, 1)));
+    }
+
+    // 사각형 → 삼각형 2개 (0,1,2) (0,2,3), 둘 다 감기는 방향 유지
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 1 1 0\n"
+            "v 0 1 0\n"
+            "f 1 2 3 4\n", mesh));
+        assert(mesh.triangles.size() == 2);
+        assert(sameVertices(mesh.triangles[0], Point3(0, 0, 0), Point3(1, 0, 0), Point3(1, 1, 0)));
+        assert(sameVertices(mesh.triangles[1], Point3(0, 0, 0), Point3(1, 1, 0), Point3(0, 1, 0)));
+        for (const Triangle& tri : mesh.triangles) assert(approx(unitFaceNormal(tri), Vec3(0, 0, 1)));
+    }
+
+    // 오각형 → fan 으로 삼각형 3개, 모두 첫 꼭짓점 공유
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "v 0 0 0\nv 2 0 0\nv 3 1 0\nv 1 2 0\nv -1 1 0\n"
+            "f 1 2 3 4 5\n", mesh));
+        assert(mesh.triangles.size() == 3);
+        for (const Triangle& tri : mesh.triangles) {
+            assert(approx(tri.v0, Point3(0, 0, 0)));
+            assert(approx(unitFaceNormal(tri), Vec3(0, 0, 1)));
+        }
+        assert(approx(mesh.triangles[2].v2, Point3(-1, 1, 0)));
+    }
+
+    // 면 형식 v/vt/vn, v//vn, v/vt → 정점 번호만 사용
+    {
+        const std::string vertices =
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\n"
+            "vn 0 0 1\n";
+        const char* faces[] = {
+            "f 1/1/1 2/2/1 3/3/1\n",
+            "f 1//1 2//1 3//1\n",
+            "f 1/1 2/2 3/3\n",
+        };
+        for (const char* f : faces) {
+            ObjMesh mesh;
+            assert(loadObjString(vertices + f, mesh));
+            assert(mesh.triangles.size() == 1);
+            assert(sameVertices(mesh.triangles[0], Point3(0, 0, 0), Point3(1, 0, 0), Point3(0, 1, 0)));
+        }
+    }
+
+    // 음수 인덱스: 그 줄 시점에서 뒤에서부터
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "v 9 9 9\n"                    // 1번 (사용 안 함)
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"  // 2, 3, 4번
+            "f -3 -2 -1\n"                 // → 2, 3, 4번
+            "v 5 5 5\n"                    // 5번 추가 후
+            "f -4 -3 -2\n", mesh));        // → 여전히 2, 3, 4번
+        assert(mesh.triangles.size() == 2);
+        for (const Triangle& tri : mesh.triangles) {
+            assert(sameVertices(tri, Point3(0, 0, 0), Point3(1, 0, 0), Point3(0, 1, 0)));
+        }
+    }
+
+    // 주석 / 빈 줄 / 무시할 태그 / 앞뒤 공백 / Windows 줄 끝(\r\n)
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "# comment\r\n"
+            "\r\n"
+            "mtllib scene.mtl\r\n"
+            "o Triangle\r\n"
+            "g group\r\n"
+            "s off\r\n"
+            "   v   0 0 0  \r\n"
+            "v 1 0 0\r\n"
+            "v 0 1 0\r\n"
+            "vn 0 0 1\r\n"
+            "f 1 2 3\r\n", mesh));
+        assert(mesh.triangles.size() == 1);
+        assert(sameVertices(mesh.triangles[0], Point3(0, 0, 0), Point3(1, 0, 0), Point3(0, 1, 0)));
+    }
+
+    // 큐브: 면 6개 → 삼각형 12개, 모든 법선이 바깥쪽
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "v -1 -1 -1\nv  1 -1 -1\nv  1  1 -1\nv -1  1 -1\n"   // 1-4: z = -1
+            "v -1 -1  1\nv  1 -1  1\nv  1  1  1\nv -1  1  1\n"   // 5-8: z = +1
+            "f 5 6 7 8\n"      // +z
+            "f 2 1 4 3\n"      // -z
+            "f 6 2 3 7\n"      // +x
+            "f 1 5 8 4\n"      // -x
+            "f 8 7 3 4\n"      // +y
+            "f 1 2 6 5\n",     // -y
+            mesh));
+        assert(mesh.triangles.size() == 12);
+        for (const Triangle& tri : mesh.triangles) {
+            Point3 center = (tri.v0 + tri.v1 + tri.v2) / 3.0;
+            assert(dot(unitFaceNormal(tri), center) > 0.0);          // 큐브 중심이 원점 → 바깥쪽
+        }
+    }
+
+    // usemtl: 삼각형마다 재질 id, 같은 이름은 같은 id, 없으면 "default"
+    {
+        ObjMesh mesh;
+        assert(loadObjString(
+            "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+            "f 1 2 3\n"            // usemtl 이전 → default
+            "usemtl red\n"
+            "f 1 2 3 4\n"          // red ×2
+            "usemtl white\n"
+            "f 1 2 3\n"            // white
+            "usemtl red\n"
+            "f 1 3 4\n",           // red (기존 id 재사용)
+            mesh));
+        assert(mesh.triangles.size() == 5);
+        assert(mesh.materialIDs.size() == mesh.triangles.size());
+        assert(mesh.materialNames.size() == 3);
+
+        const std::vector<std::string>& names = mesh.materialNames;
+        const std::vector<int>& ids = mesh.materialIDs;
+        assert(names[ids[0]] == "default");
+        assert(names[ids[1]] == "red" && names[ids[2]] == "red");
+        assert(names[ids[3]] == "white");
+        assert(names[ids[4]] == "red" && ids[4] == ids[1]);
+    }
+
+    // usemtl 이 없는 파일 → 재질 "default" 하나
+    {
+        ObjMesh mesh;
+        assert(loadObjString("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", mesh));
+        assert(mesh.materialNames.size() == 1 && mesh.materialNames[0] == "default");
+        assert(mesh.materialIDs.size() == 1 && mesh.materialIDs[0] == 0);
+    }
+
+    // 면이 없는 파일 → 성공, 빈 결과
+    {
+        ObjMesh mesh;
+        assert(loadObjString("# empty\nv 0 0 0\n", mesh));
+        assert(mesh.triangles.empty() && mesh.materialIDs.empty());
+    }
+
+    // 잘못된 입력 → false, out 은 이전 값 그대로
+    {
+        ObjMesh keep;
+        assert(loadObjString("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", keep));
+        assert(keep.triangles.size() == 1);
+
+        const char* bad[] = {
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 4\n",     // 범위 밖 (정점 3개)
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n",     // 0 번은 없음
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -4 -2 -1\n",  // 음수 범위 밖
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2\n",       // 꼭짓점 2개
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 x\n",     // 숫자 아님
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3a\n",    // 숫자 뒤 쓰레기
+            "v 0 0 0\nv 1 0\nv 0 1 0\nf 1 2 3\n",       // 좌표 부족
+            "v 0 0 0\nv 1 0 abc\nv 0 1 0\nf 1 2 3\n",   // 좌표가 숫자 아님
+            "f 1 2 3\nv 0 0 0\nv 1 0 0\nv 0 1 0\n",     // 정점보다 면이 먼저
+        };
+        for (const char* text : bad) {
+            assert(!loadObjString(text, keep));
+            assert(keep.triangles.size() == 1);                  // 실패하면 out 유지
+            assert(keep.materialIDs.size() == 1);
+        }
+    }
+
+    // 파일 경로 버전: 없는 파일 → false / 실제 파일 왕복
+    {
+        ObjMesh mesh;
+        assert(!loadOBJ(std::string(RENDERER_OUTPUT_DIR) + "/obj_does_not_exist.obj", mesh));
+
+        std::filesystem::create_directories(RENDERER_OUTPUT_DIR);
+        const std::string path = std::string(RENDERER_OUTPUT_DIR) + "/obj_test_quad.obj";
+        {
+            std::ofstream file(path);
+            file << "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
+        }
+        assert(loadOBJ(path, mesh));
+        assert(mesh.triangles.size() == 2);
+    }
+
+    std::cout << "[pass] OBJ loader\n";
+}
+
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -1371,9 +1605,10 @@ int main() {
     testAabb();
     testMeshGen();
     testPfm();
-	testBvhBuild();
-	testBvhIntersect();
+    testBvhBuild();
+    testBvhIntersect();
     testRng();
+    testObjLoader();
 
     std::cout << "All unit tests passed.\n";
 

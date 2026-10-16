@@ -12,6 +12,7 @@
 #include"util/timer.h"
 #include"util/rng.h"
 #include"accel/bvh.h"
+#include"scene/obj_loader.h"
 
 constexpr int kRenderWidth = 800;
 constexpr int kRenderHeight = 450;
@@ -57,20 +58,30 @@ static bool renderScene() {
 	Camera camera(kVFovDegrees, kRenderWidth, kRenderHeight);
     PCG32 rng(42);
 
-    std::vector<Triangle> triangles = {
-		Triangle(Point3(-5, -0.5, 0), Point3(5, -0.5, 0),   Point3(5, -0.5, -10)), // floor triangle
-		Triangle(Point3(-5, -0.5, 0), Point3(5, -0.5, -10), Point3(-5, -0.5, -10)), // floor triangle
-		Triangle(Point3(-1, -0.5, -1.5), Point3(1, -0.5, -1.5), Point3(0, 0.5, -1.5)) // triangle in front of camera, behind of sphere
-    };
+    ObjMesh mesh;
+    { // obj loading block
+        ScopedTimer timer("Load OBJ");
+        loadOBJ(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj", mesh);
+    }
 
-    std::vector<Triangle> sphereMesh = makeUvSphereMesh(64, 32, 0.5, Point3(1.4, 0, -1.2));
+    std::cout << "Triangles : " << mesh.triangles.size() << '\n';
+    std::cout << "Materials : ";
+    for (auto material : mesh.materialNames) { std::cout << material << " "; }
+    std::cout << '\n';
 
-    triangles.insert(triangles.end(), sphereMesh.begin(), sphereMesh.end());
+    // temporary, add camera movement in day 12
+    const Vec3 offset(0, -1, -3.5);
+
+    for (Triangle& triangle : mesh.triangles) { 
+        triangle.v0 += offset;
+        triangle.v1 += offset;
+        triangle.v2 += offset;
+    }
 
     BVH bvh;
     { // BVH building block
         ScopedTimer timer("BVH build");
-        bvh.build(triangles);
+        bvh.build(mesh.triangles);
     }
 
     

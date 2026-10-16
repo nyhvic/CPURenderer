@@ -31,6 +31,7 @@ add_library(renderer_core STATIC
     src/image/image.cpp
     src/geometry/mesh_gen.cpp
     src/accel/bvh.cpp
+    src/scene/obj_loader.cpp
 )
 
 # PUBLIC: propagated to every target that links renderer_core.
@@ -40,6 +41,7 @@ target_include_directories(renderer_core PUBLIC src)
 # Output images go to <project root>/output instead of the build folder.
 target_compile_definitions(renderer_core PUBLIC
     RENDERER_OUTPUT_DIR="${CMAKE_SOURCE_DIR}/output"
+    RENDERER_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets"
 )
 
 set_project_warnings(renderer_core)
