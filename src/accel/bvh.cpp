@@ -104,6 +104,7 @@ bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) co
 				if (triangles[node.firstPrim+i].intersect(ray, tMin, closestT, rec)) {
 					hit = true;
 					closestT = rec.t;
+					rec.primIndex = node.firstPrim + i;
 				}
 			}
 		}

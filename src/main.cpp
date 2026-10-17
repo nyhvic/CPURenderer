@@ -6,13 +6,11 @@
 #include"core/ray.h"
 #include"core/camera.h"
 #include"geometry/hit.h"
-#include"geometry/triangle.h"
 #include"image/image.h"
-#include"geometry/mesh_gen.h"
 #include"util/timer.h"
 #include"util/rng.h"
-#include"accel/bvh.h"
 #include"scene/obj_loader.h"
+#include"scene/scene.h"
 
 constexpr int kRenderWidth = 800;
 constexpr int kRenderHeight = 450;
@@ -23,15 +21,18 @@ constexpr int kSamplesPerPixel = 32; //spp
 constexpr uint64_t kSeed = 42;
 constexpr unsigned kThreadCount = 9;
 
+enum class DebugView { Normal, MaterialId };
+constexpr DebugView kDebugView = DebugView::MaterialId;
+
 static bool savePPM(const Image& image, const std::string& filename);
 static bool savePFM(const Image& image, const std::string& filename);
 static bool renderScene();
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
-static bool hitScene(const Ray& ray, const BVH& bvh, double tMin, double tMax, HitRecord& rec);
-static Color renderPixel(int x, int y, const Camera& camera, const BVH& bvh, PCG32& rng);
-static void renderRows(Image& image, const Camera& camera, const BVH& bvh, std::atomic<int>& nextRow);
+static Color renderPixel(int x, int y, const Camera& camera, const Scene& scene, PCG32& rng);
+static void renderRows(Image& image, const Camera& camera, const Scene& scene, std::atomic<int>& nextRow);
 static unsigned resolveThreadCount(unsigned requested);
+static Color materialColor(int id);
 
 static bool savePPM(Image const& image, std::string const& filename) {
     std::string path = std::string(RENDERER_OUTPUT_DIR) + "/" + filename;
@@ -55,13 +56,16 @@ static bool savePFM(const Image& image, const std::string& filename) {
 
 static bool renderScene() {
 	Image image(kRenderWidth, kRenderHeight);
-	Camera camera(kVFovDegrees, kRenderWidth, kRenderHeight);
+    Point3 origin{ 0,1.0,3.5 };
+    Point3 lookAt{ 0,1.0,0 };
+    Vec3 up{ 0,1.0,0 };
+    Camera camera(origin, lookAt, up, kVFovDegrees, kRenderWidth, kRenderHeight);
     PCG32 rng(42);
 
     ObjMesh mesh;
     { // obj loading block
         ScopedTimer timer("Load OBJ");
-        loadOBJ(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj", mesh);
+        if (!loadOBJ(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj", mesh))return false;
     }
 
     std::cout << "Triangles : " << mesh.triangles.size() << '\n';
@@ -69,22 +73,12 @@ static bool renderScene() {
     for (auto material : mesh.materialNames) { std::cout << material << " "; }
     std::cout << '\n';
 
-    // temporary, add camera movement in day 12
-    const Vec3 offset(0, -1, -3.5);
 
-    for (Triangle& triangle : mesh.triangles) { 
-        triangle.v0 += offset;
-        triangle.v1 += offset;
-        triangle.v2 += offset;
+    Scene scene;
+    { // Scene building block
+        ScopedTimer timer("Scene build");
+        if (!scene.build(std::move(mesh)))return false;
     }
-
-    BVH bvh;
-    { // BVH building block
-        ScopedTimer timer("BVH build");
-        bvh.build(mesh.triangles);
-    }
-
-    
 
     { // render block
         ScopedTimer timer("Render");
@@ -98,7 +92,7 @@ static bool renderScene() {
         threads.reserve(threadCount);
         for (unsigned i = 0; i < threadCount; ++i) {
             threads.emplace_back(renderRows, std::ref(image), std::cref(camera),
-                std::cref(bvh), std::ref(nextRow));
+                std::cref(scene), std::ref(nextRow));
         }
         for (std::thread& t : threads) t.join();
     }
@@ -119,14 +113,7 @@ static Color normalToColor(const Vec3& normal) {
 	return 0.5 * (normal + Color(1, 1, 1));
 }
 
-static bool hitScene(const Ray& ray, const BVH& bvh, double tMin, double tMax, HitRecord& rec) {
-    // sphere didn't use bvh, so removed sphere handling, this project will not use sphere intersection, use mesh
-    // if it is needed, TODO : implement bvh for sphere  
-    // idk why it uses separate function
-    return bvh.intersect(ray, tMin, tMax, rec);
-}
-
-static Color renderPixel(int x, int y, const Camera& camera, const BVH& bvh, PCG32& rng) {
+static Color renderPixel(int x, int y, const Camera& camera, const Scene& scene, PCG32& rng) {
     Color sum(0, 0, 0);
 
     for (int i = 0; i < kSamplesPerPixel; ++i) {
@@ -136,19 +123,24 @@ static Color renderPixel(int x, int y, const Camera& camera, const BVH& bvh, PCG
         Ray ray = camera.generateRay(x + u, y + v); // generates ray at random position in pixel
         HitRecord rec;
 
-        bool hit = hitScene(ray, bvh, kTMin, kTMax, rec);
-        sum += hit ? normalToColor(rec.normal) : skyColor(ray);
+        bool hit = scene.intersect(ray, kTMin, kTMax, rec);
+        if constexpr (kDebugView == DebugView::Normal) {
+            sum += hit ? normalToColor(rec.normal) : skyColor(ray);
+        }
+        else if constexpr (kDebugView == DebugView::MaterialId) {
+            sum += hit ? materialColor(scene.materialID(rec)) : skyColor(ray);
+        }
     }
     return sum / kSamplesPerPixel;
 }
 
-static void renderRows(Image& image, const Camera& camera, const BVH& bvh, std::atomic<int>& nextRow) {
+static void renderRows(Image& image, const Camera& camera, const Scene& scene, std::atomic<int>& nextRow) {
     while (true) {
         int y = nextRow.fetch_add(1);
         if (y >= kRenderHeight)return;
         for (int x = 0; x < kRenderWidth; ++x) {
             PCG32 rng(kSeed, static_cast<uint64_t>(y) * kRenderWidth + x);
-            image.at(x, y) = renderPixel(x, y, camera, bvh, rng);
+            image.at(x, y) = renderPixel(x, y, camera, scene, rng);
         }
     }
 }
@@ -156,6 +148,25 @@ static void renderRows(Image& image, const Camera& camera, const BVH& bvh, std::
 static unsigned resolveThreadCount(unsigned requested) {
     if (requested > 0) return requested;
     return std::thread::hardware_concurrency();
+}
+
+static Color materialColor(int id) {
+    static const Color kPalette[] = {
+        Color(0.90, 0.10, 0.10),   // red
+        Color(0.10, 0.80, 0.10),   // green
+        Color(0.15, 0.30, 0.95),   // blue
+        Color(0.95, 0.85, 0.10),   // yellow
+        Color(0.10, 0.85, 0.85),   // cyan
+        Color(0.90, 0.15, 0.85),   // magenta
+        Color(1.00, 0.50, 0.05),   // orange
+        Color(0.55, 0.25, 0.85),   // purple
+        Color(0.95, 0.95, 0.95),   // white
+        Color(0.50, 0.50, 0.50),   // gray
+    };
+    constexpr int kPaletteSize = static_cast<int>(sizeof(kPalette) / sizeof(kPalette[0]));
+
+    if (id < 0) return Color(0, 0, 0);        // invalid id → black
+    return kPalette[id % kPaletteSize];
 }
 
 int main() {

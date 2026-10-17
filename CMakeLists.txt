@@ -32,6 +32,7 @@ add_library(renderer_core STATIC
     src/geometry/mesh_gen.cpp
     src/accel/bvh.cpp
     src/scene/obj_loader.cpp
+    src/scene/scene.cpp
 )
 
 # PUBLIC: propagated to every target that links renderer_core.

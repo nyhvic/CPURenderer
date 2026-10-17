@@ -16,6 +16,7 @@
 #include <fstream>
 #include <filesystem>
 #include <sstream>
+#include<algorithm>
 
 #include "math/vec3.h"
 #include "image/image.h"
@@ -1591,6 +1592,241 @@ static void testObjLoader() {
     std::cout << "[pass] OBJ loader\n";
 }
 
+// ---------------------------------------------------------------------------
+// BVH primIndex
+// ---------------------------------------------------------------------------
+
+// BVH 가 알려준 primIndex 가 실제로 맞은 삼각형인지 확인. 맞았으면 true
+//  - primIndex 범위
+//  - 재배열된 삼각형 == 원래 입력[primIndices[primIndex]]
+//  - 그 삼각형 하나만 검사해도 같은 t 로 맞음
+//    (공유 변 위에서는 이웃 삼각형도 같은 t 라 "어느 삼각형"인지 대신 "같은 t 로 맞는지"를 비교)
+static bool checkPrimIndex(const BVH& bvh, const std::vector<Triangle>& input,
+    const Ray& ray, double tMin, double tMax) {
+    HitRecord rec;
+    rec.primIndex = 777;                                   // 빗나가면 그대로 남아야 함
+    if (!bvh.intersect(ray, tMin, tMax, rec)) {
+        assert(rec.primIndex == 777);
+        return false;
+    }
+
+    const int n = static_cast<int>(input.size());
+    assert(rec.primIndex >= 0 && rec.primIndex < n);
+
+    const Triangle& reordered = bvh.getTriangles()[rec.primIndex];
+    const int original = bvh.getPrimIndices()[rec.primIndex];
+    assert(original >= 0 && original < n);
+    const Triangle& source = input[original];
+    assert(approx(reordered.v0, source.v0) && approx(reordered.v1, source.v1) && approx(reordered.v2, source.v2));
+
+    HitRecord single;
+    assert(source.intersect(ray, tMin, tMax, single));
+    assert(approx(single.t, rec.t));
+    return true;
+}
+
+// 삼각형 1개 / 삼각형마다 다른 위치 (번호 → 위치가 1:1) / 카메라 레이 / 무작위 레이 / 빗나감
+static void testBvhPrimIndex() {
+    // 삼각형 1개 → primIndex 0, 원래 번호 0
+    {
+        std::vector<Triangle> input = { Triangle(Point3(-1, -1, -2), Point3(1, -1, -2), Point3(0, 1, -2)) };
+        BVH bvh;
+        bvh.build(input);
+
+        HitRecord rec;
+        assert(bvh.intersect(Ray(Point3(0, 0, 0), Vec3(0, 0, -1)), 1e-4, kInf, rec));
+        assert(rec.primIndex == 0);
+        assert(bvh.getPrimIndices()[rec.primIndex] == 0);
+    }
+
+    // 겹치지 않는 작은 삼각형 N개를 x 축으로 늘어놓고 입력 순서를 섞음
+    // → 각 삼각형 중심을 향해 쏜 레이가 "정확히 그 원래 번호"를 돌려줘야 함
+    {
+        constexpr int kCount = 50;
+        std::vector<int> order(kCount);
+        for (int i = 0; i < kCount; ++i) order[i] = i;
+        std::mt19937 shuffleRng(1234);
+        std::shuffle(order.begin(), order.end(), shuffleRng);   // 입력 순서 ≠ 공간 순서
+
+        std::vector<Triangle> input;
+        for (int slot : order) {
+            double cx = slot * 2.0;                              // 간격 2, 크기 1 → 겹치지 않음
+            input.push_back(Triangle(Point3(cx - 0.5, -0.5, -3), Point3(cx + 0.5, -0.5, -3), Point3(cx, 0.5, -3)));
+        }
+
+        BVH bvh;
+        bvh.build(input);
+
+        for (int original = 0; original < kCount; ++original) {
+            double cx = order[original] * 2.0;
+            Ray ray(Point3(cx, -0.1, 0), Vec3(0, 0, -1));        // 이 삼각형 내부만 지나감
+            HitRecord rec;
+            assert(bvh.intersect(ray, 1e-4, kInf, rec));
+            assert(bvh.getPrimIndices()[rec.primIndex] == original);
+        }
+    }
+
+    const std::vector<Triangle> tris = makeBvhTestScene();
+    BVH bvh;
+    bvh.build(tris);
+
+    // 카메라 레이
+    int hits = 0, rays = 0;
+    {
+        Camera camera(90.0, kTestWidth, kTestHeight);
+        constexpr int kStride = 4;
+        for (int y = 0; y < kTestHeight; y += kStride) {
+            for (int x = 0; x < kTestWidth; x += kStride) {
+                ++rays;
+                if (checkPrimIndex(bvh, tris, camera.generateRay(x + 0.5, y + 0.5), 1e-4, kInf)) ++hits;
+            }
+        }
+    }
+
+    // 무작위 레이 (짧은 tMax 포함)
+    {
+        std::mt19937 rng(20261017);
+        std::uniform_real_distribution<double> pos(-3.0, 3.0);
+        std::uniform_real_distribution<double> dir(-1.0, 1.0);
+        std::uniform_real_distribution<double> range(0.1, 5.0);
+        for (int i = 0; i < 3000; ++i) {
+            Vec3 d(dir(rng), dir(rng), dir(rng));
+            if (lengthSquared(d) < 1e-6) continue;
+            Ray ray(Point3(pos(rng), pos(rng), pos(rng)), normalize(d));
+            double tMax = (i % 3 == 0) ? range(rng) : kInf;
+            ++rays;
+            if (checkPrimIndex(bvh, tris, ray, 1e-4, tMax)) ++hits;
+        }
+    }
+    assert(hits > 0 && hits < rays);
+
+    std::cout << "  primIndex: " << rays << " rays (" << hits << " hits)\n";
+    std::cout << "[pass] BVH primIndex\n";
+}
+
+
+// ---------------------------------------------------------------------------
+// Camera lookAt
+// ---------------------------------------------------------------------------
+
+// 테스트 쪽에서 따로 계산한 카메라 좌표계 (구현과 독립적으로 기대값을 만들기 위함)
+struct LookAtFrame {
+    Vec3 forward;   // 보는 방향
+    Vec3 right;     // 화면 오른쪽
+    Vec3 up;        // 화면 위쪽 (forward, right 에 직교)
+};
+
+static LookAtFrame makeLookAtFrame(const Point3& from, const Point3& at, const Vec3& up) {
+    LookAtFrame f;
+    f.forward = normalize(at - from);
+    f.right = normalize(cross(f.forward, up));
+    f.up = cross(f.right, f.forward);
+    return f;
+}
+
+// 기본 생성자와 동일 / 위치·방향 / 화면 위아래·좌우 / 시야각 / 종횡비 /
+// 기울어진 up / 아래를 내려다보는 카메라 / 정규화 / 모든 레이의 시작점
+static void testCameraLookAt() {
+    const double w = kTestWidth;
+    const double h = kTestHeight;
+    const double aspect = w / h;
+
+    // 기본값으로 만든 lookAt 카메라 == 기존 생성자
+    {
+        Camera oldStyle(90.0, kTestWidth, kTestHeight);
+        Camera lookAt(Point3(0, 0, 0), Point3(0, 0, -1), Vec3(0, 1, 0), 90.0, kTestWidth, kTestHeight);
+        const double samples[][2] = { { 0, 0 }, { w / 2, h / 2 }, { w - 0.5, 0.5 }, { 13.25, h - 1.75 }, { w, h } };
+        for (const auto& s : samples) {
+            Ray a = oldStyle.generateRay(s[0], s[1]);
+            Ray b = lookAt.generateRay(s[0], s[1]);
+            assert(approx(a.origin, b.origin));
+            assert(approx(a.direction, b.direction));
+        }
+    }
+
+    // 임의의 위치와 방향: 시작점, 중앙 레이, 위아래, 좌우, 시야각, 종횡비
+    {
+        const Point3 from(1, 2, 3);
+        const Point3 at(4, 2, -1);                    // x+, z- 쪽을 수평으로 봄
+        const Vec3 up(0, 1, 0);
+        constexpr double kVfov = 60.0;
+        Camera camera(from, at, up, kVfov, kTestWidth, kTestHeight);
+        LookAtFrame f = makeLookAtFrame(from, at, up);
+
+        // 중앙 → 바라보는 점 방향
+        Ray center = camera.generateRay(w / 2, h / 2);
+        assert(approx(center.origin, from));
+        assert(approx(center.direction, f.forward));
+
+        // 위쪽 행 → 화면 위, 아래쪽 행 → 화면 아래 (y 뒤집힘 확인)
+        assert(dot(camera.generateRay(w / 2, 0.5).direction, f.up) > 0);
+        assert(dot(camera.generateRay(w / 2, h - 0.5).direction, f.up) < 0);
+        // 왼쪽 열 → 화면 왼쪽, 오른쪽 열 → 화면 오른쪽 (좌우 뒤집힘 확인)
+        assert(dot(camera.generateRay(0.5, h / 2).direction, f.right) < 0);
+        assert(dot(camera.generateRay(w - 0.5, h / 2).direction, f.right) > 0);
+
+        // 가운데 행은 위아래 성분 0, 가운데 열은 좌우 성분 0
+        assert(approx(dot(camera.generateRay(37.0, h / 2).direction, f.up), 0.0));
+        assert(approx(dot(camera.generateRay(w / 2, 91.0).direction, f.right), 0.0));
+
+        // 세로 시야각: 위쪽 가장자리 레이와 정면 사이 각 = vfov / 2
+        const double halfFov = kVfov * 0.5 * kPi / 180.0;
+        Ray top = camera.generateRay(w / 2, 0.0);
+        assert(approx(dot(top.direction, f.forward), std::cos(halfFov)));
+
+        // 종횡비: 왼쪽 가장자리 레이의 (좌우 성분 / 정면 성분) = aspect × tan(vfov / 2)
+        Ray left = camera.generateRay(0.0, h / 2);
+        double ratio = -dot(left.direction, f.right) / dot(left.direction, f.forward);
+        assert(approx(ratio, aspect * std::tan(halfFov)));
+
+        // 모든 레이: 시작점 = from, 길이 1
+        for (double py = 0; py <= h; py += h / 4) {
+            for (double px = 0; px <= w; px += w / 4) {
+                Ray r = camera.generateRay(px, py);
+                assert(approx(r.origin, from));
+                assert(approx(length(r.direction), 1.0));
+            }
+        }
+    }
+
+    // 기울어진 up: up 이 보는 방향과 직교하지 않아도 화면 위쪽은 up 과 같은 쪽 + 보는 방향에 직교
+    {
+        const Point3 from(0, 0, 0);
+        const Point3 at(0, 0, -1);
+        const Vec3 tiltedUp(0, 1, 0.7);              // 앞뒤로 기울어진 up
+        Camera camera(from, at, tiltedUp, 90.0, kTestWidth, kTestHeight);
+        Camera straight(90.0, kTestWidth, kTestHeight);
+
+        // 보는 방향 기준으로 up 을 직교화하면 (0,1,0) 이므로 기본 카메라와 같아야 함
+        const double samples[][2] = { { 0.5, 0.5 }, { w / 2, h / 2 }, { w - 3.0, h - 7.0 } };
+        for (const auto& s : samples) {
+            assert(approx(camera.generateRay(s[0], s[1]).direction,
+                straight.generateRay(s[0], s[1]).direction));
+        }
+    }
+
+    // 아래를 내려다보는 카메라: up 을 +y 대신 -z 로 (+y 는 보는 방향과 평행이라 쓸 수 없음)
+    {
+        const Point3 from(0, 5, 0);
+        const Point3 at(0, 0, 0);
+        const Vec3 up(0, 0, -1);
+        Camera camera(from, at, up, 45.0, kTestWidth, kTestHeight);
+
+        assert(approx(camera.generateRay(w / 2, h / 2).direction, Vec3(0, -1, 0)));
+        assert(camera.generateRay(w / 2, 0.5).direction.z < 0);          // 화면 위 → -z
+        assert(camera.generateRay(w - 0.5, h / 2).direction.x > 0);      // 화면 오른쪽 → +x
+    }
+
+    // Cornell box 용 위치 (렌더에서 쓸 값): 중앙 레이가 정확히 -z
+    {
+        Camera camera(Point3(0, 1, 3.5), Point3(0, 1, 0), Vec3(0, 1, 0), 40.0, kTestWidth, kTestHeight);
+        Ray center = camera.generateRay(w / 2, h / 2);
+        assert(approx(center.origin, Point3(0, 1, 3.5)));
+        assert(approx(center.direction, Vec3(0, 0, -1)));
+    }
+
+    std::cout << "[pass] Camera lookAt\n";
+}
 
 // ---------------------------------------------------------------------------
 // main
@@ -1600,6 +1836,7 @@ int main() {
     testImageBasics();
     testRay();
     testCamera();
+    testCameraLookAt();
     testSphere();
     testTriangle();
     testAabb();
@@ -1607,6 +1844,7 @@ int main() {
     testPfm();
     testBvhBuild();
     testBvhIntersect();
+    testBvhPrimIndex();
     testRng();
     testObjLoader();
 

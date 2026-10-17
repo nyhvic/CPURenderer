@@ -18,7 +18,7 @@ struct BVHNode {
 };
 
 class BVH {
-	std::vector<BVHNode> nodes;
+	std::vector<BVHNode> nodes; 
 	std::vector<Triangle> triangles;
 	std::vector<int> primIndices;
 
