@@ -1,6 +1,8 @@
 #include"scene/scene.h"
+#include"sampling/sampling.h"
 #include<cassert>
 #include<utility>
+#include<algorithm>
 
 bool Scene::build(ObjMesh mesh) {
 	if (mesh.triangles.size() != mesh.materialIDs.size())return false;
@@ -9,6 +11,7 @@ bool Scene::build(ObjMesh mesh) {
 	bvh.build(mesh.triangles);
 	materialIDs = std::move(mesh.materialIDs);
 	materialNames = std::move(mesh.materialNames);
+	materials.assign(materialNames.size(), Material{}); // temporal, be changed when mtl loading is done
 	return true;
 }
 
@@ -34,4 +37,74 @@ int Scene::materialCount()const {
 
 int Scene::triangleCount()const {
 	return bvh.triangleCount();
+}
+
+bool Scene::setMaterial(const std::string& name, const Material& material) {
+	auto it = std::find(materialNames.begin(), materialNames.end(), name);
+	if (it == materialNames.end()) { return false; }
+	int id = static_cast<int>(std::distance(materialNames.begin(), it));
+	materials[id] = material;
+	return true;
+}
+
+const Material& Scene::material(int id)const {
+	assert(id >= 0 && id < materialCount());
+	return materials[id];
+}
+
+void Scene::buildLights() {
+	lights.clear();
+	lightCDF.clear();
+	totalLightArea = 0.0;
+	const auto& tris = bvh.getTriangles();
+	const auto& prim = bvh.getPrimIndices();
+	for (int i = 0; i < static_cast<int>(tris.size()); ++i) {
+		const Material& m = materials[materialIDs[prim[i]]]; // bvh's i'th triangle's material
+		if (m.emission.x == 0.0 && m.emission.y == 0.0 && m.emission.z == 0.0)continue;
+
+		double a = tris[i].area();
+		if (a <= 1e-12)continue;
+		lights.push_back({ tris[i],m.emission,a,i });
+		totalLightArea += a;
+	}
+
+	if (lights.empty())return;
+
+	double sum = 0.0;
+	for (const AreaLight& light : lights) {
+		sum += light.area;
+		lightCDF.push_back(sum / totalLightArea);
+	}
+	lightCDF.back() = 1.0;
+}
+
+int Scene::selectLight(double u, double& pmf)const {
+	assert(!lights.empty());
+	
+	auto it = std::upper_bound(lightCDF.begin(), lightCDF.end(), u);
+	int i = std::distance(lightCDF.begin(), it);
+	if (i >= lightCount())i = lightCount() - 1;
+	pmf = lights[i].area / totalLightArea;
+	return i;
+}
+
+int Scene::lightCount()const {
+	return static_cast<int>(lights.size());
+}
+
+const AreaLight& Scene::light(int i)const {
+	assert(i >= 0 && i < lightCount());
+	return lights[i];
+}
+
+double Scene::lightArea()const {
+	return totalLightArea;
+}
+
+Point3 Scene::sampleLightPoint(double u0, double u1, double u2, int& lightIndex, double& pdfArea)const {
+	double pmf = 0.0;
+	lightIndex = selectLight(u0, pmf);
+
+	pdfArea = pmf / lights[lightIndex].area;
+	return sampleUniformTriangle(lights[lightIndex].tri, u1, u2);
 }

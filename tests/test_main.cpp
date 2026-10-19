@@ -30,6 +30,8 @@
 #include "accel/bvh.h"
 #include "util/rng.h"
 #include "scene/obj_loader.h"
+#include"scene/scene.h"
+#include"sampling/sampling.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -1828,6 +1830,289 @@ static void testCameraLookAt() {
     std::cout << "[pass] Camera lookAt\n";
 }
 
+
+// ---------------------------------------------------------------------------
+// Triangle sampling
+// ---------------------------------------------------------------------------
+
+// 점 p 의 무게중심 좌표 (b0, b1, b2). p 가 삼각형 평면 위에 있다고 가정
+static Vec3 barycentricOf(const Triangle& tri, const Point3& p) {
+    const Vec3 n = cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
+    const double denom = dot(n, n);
+    const double b0 = dot(n, cross(tri.v2 - tri.v1, p - tri.v1)) / denom;
+    const double b1 = dot(n, cross(tri.v0 - tri.v2, p - tri.v2)) / denom;
+    return Vec3(b0, b1, 1.0 - b0 - b1);
+}
+
+// 삼각형 평면 위 + 삼각형 안 (경계 포함, eps 여유)
+static bool onTriangle(const Triangle& tri, const Point3& p, double eps = 1e-9) {
+    const Vec3 n = normalize(cross(tri.v1 - tri.v0, tri.v2 - tri.v0));
+    if (std::fabs(dot(p - tri.v0, n)) > eps) return false;
+    const Vec3 b = barycentricOf(tri, p);
+    return b.x >= -eps && b.y >= -eps && b.z >= -eps;
+}
+
+// area / 꼭짓점 대응 / 평면·내부 / 평균 = 무게중심 / 중점 분할 4칸 균등 (√ 빠지면 꼭짓점 칸에 몰림)
+static void testSampleUniformTriangle() {
+    // area
+    {
+        Triangle right(Point3(0, 0, 0), Point3(2, 0, 0), Point3(0, 3, 0));
+        assert(approx(right.area(), 3.0));
+        Triangle degenerate(Point3(0, 0, 0), Point3(1, 1, 1), Point3(2, 2, 2));
+        assert(approx(degenerate.area(), 0.0));
+    }
+
+    // 난수 끝값 → 꼭짓점
+    {
+        Triangle tri(Point3(1, 2, 3), Point3(4, 2, 3), Point3(1, 6, 3));
+        assert(approx(sampleUniformTriangle(tri, 0.0, 0.0), tri.v0));
+        assert(approx(sampleUniformTriangle(tri, 0.0, 1.0), tri.v0));     // s = 0 이면 u2 와 무관
+        assert(approx(sampleUniformTriangle(tri, 1.0, 1.0), tri.v1));
+        assert(approx(sampleUniformTriangle(tri, 1.0, 0.0), tri.v2));
+    }
+
+    // 기울어진 3D 삼각형에서 무작위 샘플
+    const Triangle tri(Point3(-1, 0.5, -2), Point3(2, 1.5, -3), Point3(0.5, 3, -1));
+    constexpr int kN = 200000;
+    PCG32 rng(13, 0);
+
+    Vec3 mean(0, 0, 0);
+    // 중점으로 나눈 4칸: 0 = v0 쪽, 1 = v1 쪽, 2 = v2 쪽, 3 = 가운데
+    std::vector<int> counts(4, 0);
+    for (int i = 0; i < kN; ++i) {
+        Point3 p = sampleUniformTriangle(tri, rng.nextDouble(), rng.nextDouble());
+        assert(onTriangle(tri, p));
+        mean += p;
+
+        Vec3 b = barycentricOf(tri, p);
+        if (b.x > 0.5) ++counts[0];
+        else if (b.y > 0.5) ++counts[1];
+        else if (b.z > 0.5) ++counts[2];
+        else ++counts[3];
+    }
+    mean /= kN;
+    assert(approx(mean, tri.centroid(), 0.01));                  // 균등이면 평균 = 무게중심
+
+    // 4칸은 넓이가 같으므로 각각 1/4 → 카이제곱 (자유도 3, 정상이면 3 근처, 16 초과는 0.1% 미만)
+    const double expected = kN / 4.0;
+    double chi2 = 0.0;
+    for (int c : counts) chi2 += (c - expected) * (c - expected) / expected;
+    std::cout << "  triangle sampling chi-square (4 cells, dof 3): " << chi2 << "\n";
+    assert(chi2 < 16.0);
+
+    std::cout << "[pass] Triangle sampling\n";
+}
+
+// 눈으로 확인: √ 있는 샘플링 vs √ 없는 샘플링 (꼭짓점 v0 = 왼쪽 아래에 몰리는지)
+static bool testTriangleSamplingImages() {
+    bool ok = true;
+    constexpr int kSize = 256;
+    constexpr int kPoints = 30000;
+    const Triangle tri(Point3(0.05, 0.05, 0), Point3(0.95, 0.05, 0), Point3(0.5, 0.95, 0));
+
+    PCG32 rng(14, 0);
+    std::vector<Point2> uniform(kPoints), naive(kPoints);
+    for (int i = 0; i < kPoints; ++i) {
+        double u1 = rng.nextDouble(), u2 = rng.nextDouble();
+        Point3 p = sampleUniformTriangle(tri, u1, u2);
+        uniform[i] = { p.x, p.y };
+
+        double b0 = 1.0 - u1, b1 = u1 * u2, b2 = 1.0 - b0 - b1;   // √ 없는 버전 (잘못된 분포)
+        Point3 q = b0 * tri.v0 + b1 * tri.v1 + b2 * tri.v2;
+        naive[i] = { q.x, q.y };
+    }
+
+    Image a(kSize, kSize), b(kSize, kSize);
+    plotPoints2D(a, uniform, Color(1, 1, 1), 0.25);
+    plotPoints2D(b, naive, Color(1, 0.6, 0.2), 0.25);
+    ok &= savePPM(a, "triangle_sampling_uniform.ppm");
+    ok &= savePPM(b, "triangle_sampling_naive.ppm");
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Scene materials / lights
+// ---------------------------------------------------------------------------
+
+// 테스트 씬:
+//   floor  : 4×4 바닥 (y = 0), 광원 아님
+//   lightA : y = 2 의 1×1 사각형, 아래(-y)를 향함 → 삼각형 2개, 넓이 0.5 씩
+//   lightB : y = 2 의 2×1 사각형, 아래를 향함   → 삼각형 2개, 넓이 1.0 씩
+//   lightA 재질의 넓이 0 삼각형 1개 (세 점이 한 직선) → 광원 목록에서 빠져야 함
+static const char* kLightTestObj =
+"v -2 0 -2\nv 2 0 -2\nv 2 0 2\nv -2 0 2\n"          // 1-4  floor
+"v 0 2 0\nv 1 2 0\nv 1 2 1\nv 0 2 1\n"              // 5-8  lightA
+"v -3 2 0\nv -1 2 0\nv -1 2 1\nv -3 2 1\n"          // 9-12 lightB
+"v 0 1 0\nv 1 1 0\nv 2 1 0\n"                       // 13-15 degenerate
+"usemtl floor\n"
+"f 1 4 3 2\n"                                        // 위(+y)를 향함
+"usemtl lightA\n"
+"f 5 6 7 8\n"                                        // 아래(-y)를 향함
+"f 13 14 15\n"                                       // 넓이 0
+"usemtl lightB\n"
+"f 9 10 11 12\n";
+
+static Scene makeLightTestScene() {
+    ObjMesh mesh;
+    assert(loadObjString(kLightTestObj, mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    return scene;
+}
+
+static int materialIndexOf(const Scene& scene, const std::string& name) {
+    for (int id = 0; id < scene.materialCount(); ++id)
+        if (scene.materialName(id) == name) return id;
+    return -1;
+}
+
+// 기본 재질 / setMaterial / 순서 실수 / 광원 목록 / 넓이 0 제외 / 재빌드 / 광원 없는 씬
+// selectLight 빈도·pmf·끝값 / sampleLightPoint 위치·pdf / Cornell box 광원 법선 (출력만)
+static void testSceneLights() {
+    // 기본 재질과 setMaterial
+    {
+        Scene scene = makeLightTestScene();
+        assert(scene.materialCount() == 3);
+        for (int id = 0; id < scene.materialCount(); ++id) {
+            assert(approx(scene.material(id).albedo, Color(0.8, 0.8, 0.8)));
+            assert(approx(scene.material(id).emission, Color(0, 0, 0)));
+        }
+
+        Material red;
+        red.albedo = Color(0.9, 0.1, 0.1);
+        assert(scene.setMaterial("floor", red));
+        assert(approx(scene.material(materialIndexOf(scene, "floor")).albedo, Color(0.9, 0.1, 0.1)));
+        assert(!scene.setMaterial("doesNotExist", red));             // 없는 이름 → false
+    }
+
+    // 순서 실수: emission 설정 전에 buildLights → 광원 0개 (터지지 않아야 함)
+    {
+        Scene scene = makeLightTestScene();
+        scene.buildLights();
+        assert(scene.lightCount() == 0);
+        assert(approx(scene.lightArea(), 0.0));
+    }
+
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    scene.buildLights();
+
+    // 광원 목록: lightA 2개 + lightB 2개 (넓이 0 삼각형 제외), 바닥 제외
+    {
+        assert(scene.lightCount() == 4);
+        assert(approx(scene.lightArea(), 3.0));                      // 0.5 + 0.5 + 1 + 1
+
+        double sum = 0.0;
+        int countA = 0, countB = 0;
+        for (int i = 0; i < scene.lightCount(); ++i) {
+            const AreaLight& l = scene.light(i);
+            assert(l.area > 0.0);
+            assert(approx(l.area, l.tri.area()));
+            assert(l.primIndex >= 0 && l.primIndex < scene.triangleCount());
+            assert(l.tri.v0.y == 2.0 && l.tri.v1.y == 2.0 && l.tri.v2.y == 2.0);
+            if (approx(l.radiance, Color(1, 2, 3))) { ++countA; assert(approx(l.area, 0.5)); }
+            else if (approx(l.radiance, Color(4, 5, 6))) { ++countB; assert(approx(l.area, 1.0)); }
+            else assert(false && "unexpected radiance");
+            sum += l.area;
+        }
+        assert(countA == 2 && countB == 2);
+        assert(approx(sum, scene.lightArea()));
+    }
+
+    // 재빌드: 이전 목록이 남지 않음
+    {
+        scene.buildLights();
+        assert(scene.lightCount() == 4);
+        assert(approx(scene.lightArea(), 3.0));
+    }
+
+    // selectLight: 끝값, pmf, 빈도 ≈ 넓이 비율
+    {
+        double pmf = 0.0;
+        int first = scene.selectLight(0.0, pmf);
+        assert(first == 0);
+        assert(approx(pmf, scene.light(0).area / scene.lightArea()));
+
+        int last = scene.selectLight(std::nextafter(1.0, 0.0), pmf);   // 1 바로 아래
+        assert(last == scene.lightCount() - 1);
+        assert(approx(pmf, scene.light(last).area / scene.lightArea()));
+
+        constexpr int kN = 200000;
+        std::vector<int> counts(scene.lightCount(), 0);
+        PCG32 rng(15, 0);
+        for (int i = 0; i < kN; ++i) {
+            int idx = scene.selectLight(rng.nextDouble(), pmf);
+            assert(idx >= 0 && idx < scene.lightCount());
+            assert(approx(pmf, scene.light(idx).area / scene.lightArea()));
+            ++counts[idx];
+        }
+        for (int i = 0; i < scene.lightCount(); ++i) {
+            double expected = scene.light(i).area / scene.lightArea();
+            double observed = static_cast<double>(counts[i]) / kN;
+            assert(std::fabs(observed - expected) < 0.005);          // 표준오차 ≈ 0.001
+        }
+    }
+
+    // sampleLightPoint: 점이 고른 광원 위, pdfArea = 1 / 전체 넓이
+    {
+        PCG32 rng(16, 0);
+        for (int i = 0; i < 20000; ++i) {
+            int idx = -1;
+            double pdfArea = 0.0;
+            Point3 p = scene.sampleLightPoint(rng.nextDouble(), rng.nextDouble(), rng.nextDouble(), idx, pdfArea);
+            assert(idx >= 0 && idx < scene.lightCount());
+            assert(onTriangle(scene.light(idx).tri, p));
+            assert(approx(pdfArea, 1.0 / scene.lightArea()));
+        }
+    }
+
+    // 광원 없는 씬 (usemtl 없음 → default 재질만)
+    {
+        ObjMesh mesh;
+        assert(loadObjString("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", mesh));
+        Scene empty;
+        assert(empty.build(std::move(mesh)));
+        empty.buildLights();
+        assert(empty.lightCount() == 0);
+        assert(approx(empty.lightArea(), 0.0));
+    }
+
+    // Cornell box: 광원 삼각형 법선 출력 (assert 아님 — 결과를 보고 판단)
+    //   (0, -1, 0) 이면 정상. (0, 1, 0) 이면 감기는 방향이 반대 → Mitsuba 에서 방이 깜깜해짐
+    {
+        ObjMesh mesh;
+        const std::string path = std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj";
+        if (loadOBJ(path, mesh)) {
+            Scene cornell;
+            assert(cornell.build(std::move(mesh)));
+            Material light;
+            light.emission = Color(1, 1, 1);
+            if (cornell.setMaterial("light", light)) {
+                cornell.buildLights();
+                std::cout << "  Cornell box lights: " << cornell.lightCount()
+                    << ", total area " << cornell.lightArea() << "\n";
+                for (int i = 0; i < cornell.lightCount(); ++i) {
+                    Vec3 n = unitFaceNormal(cornell.light(i).tri);
+                    std::cout << "    light " << i << " normal (" << n.x << ", " << n.y << ", " << n.z << ")"
+                        << (n.y < -0.99 ? "  ok (down)" : "  <-- check winding") << "\n";
+                }
+            }
+            else {
+                std::cout << "  Cornell box: material 'light' not found\n";
+            }
+        }
+        else {
+            std::cout << "  Cornell box: " << path << " not found, skipped\n";
+        }
+    }
+
+    std::cout << "[pass] Scene materials / lights\n";
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -1847,6 +2132,8 @@ int main() {
     testBvhPrimIndex();
     testRng();
     testObjLoader();
+    testSampleUniformTriangle();
+    testSceneLights();
 
     std::cout << "All unit tests passed.\n";
 
@@ -1855,6 +2142,7 @@ int main() {
     ok &= testGrayRamp();
     ok &= testNaN();
     ok &= testRngImages();
+    ok &= testTriangleSamplingImages();
 
     return ok ? 0 : 1;
 }

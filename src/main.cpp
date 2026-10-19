@@ -11,6 +11,8 @@
 #include"util/rng.h"
 #include"scene/obj_loader.h"
 #include"scene/scene.h"
+#include"scene/material.h"
+#include"sampling/sampling.h"
 
 constexpr int kRenderWidth = 800;
 constexpr int kRenderHeight = 450;
@@ -78,6 +80,17 @@ static bool renderScene() {
     { // Scene building block
         ScopedTimer timer("Scene build");
         if (!scene.build(std::move(mesh)))return false;
+
+        // temporal, be changed when mtl loading is done
+        Material light;
+        light.emission = Color(17, 12, 4);
+        if (!scene.setMaterial("light", light)) {
+            std::cerr << "material not found : light";
+            return false;
+        }
+
+        scene.buildLights();
+        std::cout << "lights : " << scene.lightCount() << " total area : " << scene.lightArea() << '\n';
     }
 
     { // render block

@@ -49,4 +49,6 @@ struct Triangle {
 	Point3 centroid() const {
 		return (v0 + v1 + v2) / 3.0;
 	}
+
+	double area()const { return 0.5 * length(cross(v1 - v0, v2 - v0)); }
 };
