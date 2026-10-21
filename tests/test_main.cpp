@@ -2113,6 +2113,311 @@ static void testSceneLights() {
     std::cout << "[pass] Scene materials / lights\n";
 }
 
+
+
+// ---------------------------------------------------------------------------
+// sampleLight
+// ---------------------------------------------------------------------------
+
+// 삼각형이 점 x 에서 차지하는 입체각 (정확한 값, Van Oosterom–Strackee 공식)
+//   tan(Ω/2) = |a · (b × c)| / (|a||b||c| + (a·b)|c| + (a·c)|b| + (b·c)|a|),  a, b, c = 꼭짓점 − x
+static double triangleSolidAngle(const Triangle& tri, const Point3& x) {
+    const Vec3 a = tri.v0 - x, b = tri.v1 - x, c = tri.v2 - x;
+    const double la = length(a), lb = length(b), lc = length(c);
+    const double numer = std::fabs(dot(a, cross(b, c)));
+    const double denom = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
+    double omega = 2.0 * std::atan2(numer, denom);
+    return omega;
+}
+
+// 삼각형의 코사인 가중 입체각 ∫ cosθ_x dω (정확한 값, Lambert 의 다각형 공식)
+//   (1/2) Σ_edges θ_ij · (n · normalize(v_i × v_j)),  v = 꼭짓점 − x, θ_ij = v_i 와 v_j 사이 각
+//   전제: 삼각형 전체가 법선 n 쪽 반구 안에 있음 (지평선에 걸리면 잘라내야 하지만 테스트 케이스는 해당 없음)
+static double triangleProjectedSolidAngle(const Triangle& tri, const Point3& x, const Vec3& n) {
+    const Vec3 v[3] = { normalize(tri.v0 - x), normalize(tri.v1 - x), normalize(tri.v2 - x) };
+    double sum = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        const Vec3& vi = v[i];
+        const Vec3& vj = v[(i + 1) % 3];
+        double theta = std::acos(std::clamp(dot(vi, vj), -1.0, 1.0));
+        sum += theta * dot(n, normalize(cross(vi, vj)));
+    }
+    return 0.5 * std::fabs(sum);
+}
+
+// 모든 광원 삼각형의 정확한 적분값 (광원 앞면이 x 를 향하고, n 쪽 반구 안에 있다고 가정)
+static double exactIntegralOverLights(const Scene& scene, const Point3& x, const Vec3& surfaceN, bool cosineWeighted) {
+    double sum = 0.0;
+    for (int i = 0; i < scene.lightCount(); ++i) {
+        const Triangle& tri = scene.light(i).tri;
+        sum += cosineWeighted ? triangleProjectedSolidAngle(tri, x, surfaceN) : triangleSolidAngle(tri, x);
+    }
+    return sum;
+}
+
+// sampleLight 로 같은 적분 추정: E[ g(wi) / pdf ], 무효 샘플은 0
+static double integrateOverLightsBySampleLight(const Scene& scene, const Point3& x, const Vec3& surfaceN,
+    bool cosineWeighted, int count, uint64_t seed) {
+    PCG32 rng(seed, 0);
+    double sum = 0.0;
+    for (int i = 0; i < count; ++i) {
+        LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+        if (s.pdfSolidAngle <= 0.0) continue;
+        double g = cosineWeighted ? std::max(0.0, dot(surfaceN, s.wi)) : 1.0;
+        sum += g / s.pdfSolidAngle;
+    }
+    return sum / count;
+}
+
+// 광원 없는 씬 / 개별 샘플 값 / 뒷면 / 광원 평면 위 / 입체각 적분 일치 / 코사인 가중 적분 일치
+static void testSampleLight() {
+    // 광원 없는 씬 → 항상 무효
+    {
+        ObjMesh mesh;
+        assert(loadObjString("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", mesh));
+        Scene empty;
+        assert(empty.build(std::move(mesh)));
+        empty.buildLights();
+        LightSample s = empty.sampleLight(Point3(0, 0, 0), 0.3, 0.4, 0.5);
+        assert(s.pdfSolidAngle == 0.0);
+    }
+
+    // Day 13 테스트 씬: lightA (x,z ∈ [0,1], y = 2, 아래 방향), lightB (x ∈ [-3,-1], z ∈ [0,1], y = 2)
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    scene.buildLights();
+    assert(scene.lightCount() == 4);
+
+    // 개별 샘플: 광원 아래 점에서 → 항상 유효, 각 필드가 서로 맞는지 직접 다시 계산
+    {
+        const Point3 x(0.3, 0.5, 0.6);
+        PCG32 rng(21, 0);
+        for (int i = 0; i < 20000; ++i) {
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(s.pdfSolidAngle > 0.0);
+
+            // 점이 어떤 광원 삼각형 위에 있고, radiance 가 그 광원 것
+            bool found = false;
+            for (int k = 0; k < scene.lightCount(); ++k) {
+                if (onTriangle(scene.light(k).tri, s.point)) {
+                    found = true;
+                    assert(approx(s.radiance, scene.light(k).radiance));
+                }
+            }
+            assert(found);
+
+            assert(approx(s.normal, Vec3(0, -1, 0)));            // 두 광원 모두 아래 방향
+            assert(approx(s.distance, length(s.point - x)));
+            assert(approx(s.wi, normalize(s.point - x)));
+            assert(approx(length(s.wi), 1.0));
+
+            // pdf_ω = (1 / A) · d² / cosθ_p 를 테스트 쪽에서 다시 계산
+            double cosP = dot(s.normal, -s.wi);
+            double expected = (1.0 / scene.lightArea()) * s.distance * s.distance / cosP;
+            assert(approx(s.pdfSolidAngle, expected, 1e-9 * expected));
+        }
+    }
+
+    // 뒷면: 광원보다 위(y > 2)에서 → 항상 무효, radiance 0
+    {
+        const Point3 above(0.5, 3.0, 0.5);
+        PCG32 rng(22, 0);
+        for (int i = 0; i < 2000; ++i) {
+            LightSample s = scene.sampleLight(above, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(s.pdfSolidAngle == 0.0);
+            assert(approx(s.radiance, Color(0, 0, 0)));
+        }
+    }
+
+    // 광원과 같은 평면 (y = 2) 옆 → cosθ_p = 0 → 무효
+    {
+        const Point3 side(5.0, 2.0, 0.5);
+        PCG32 rng(23, 0);
+        for (int i = 0; i < 2000; ++i) {
+            LightSample s = scene.sampleLight(side, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(s.pdfSolidAngle == 0.0);
+        }
+    }
+
+    // 입체각 적분 일치: E[1 / pdf] (광원 샘플) ≈ 광원이 차지하는 입체각 (정확한 공식)
+    // 코사인 가중 적분 일치: E[cosθ_x / pdf] ≈ ∫ cosθ_x dω  (Day 15 NEE 의 형태)
+    {
+        struct Case { Point3 x; Vec3 n; };
+        const Case cases[] = {
+            { Point3(0.5, 0.5, 0.5),  Vec3(0, 1, 0) },                 // lightA 바로 아래, 위를 보는 바닥
+            { Point3(-1.0, 1.0, 0.5), Vec3(0, 1, 0) },                 // 두 광원 사이 아래
+            { Point3(2.5, 0.2, -1.0), normalize(Vec3(-1, 1, 0.5)) },   // 멀리서 비스듬히, 기울어진 면
+        };
+        constexpr int kLight = 400000;
+        uint64_t seed = 100;
+        for (const Case& c : cases) {
+            for (bool cosineWeighted : { false, true }) {
+                double exact = exactIntegralOverLights(scene, c.x, c.n, cosineWeighted);
+                double byLight = integrateOverLightsBySampleLight(scene, c.x, c.n, cosineWeighted, kLight, seed++);
+                double rel = std::fabs(byLight - exact) / exact;
+                std::cout << "  solid angle" << (cosineWeighted ? " (cos)" : "      ")
+                    << ": exact " << exact << ", sampleLight " << byLight
+                    << ", rel diff " << rel << "\n";
+                assert(exact > 0.0);
+                assert(rel < 0.01);
+            }
+        }
+    }
+
+    std::cout << "[pass] sampleLight\n";
+}
+
+
+// ---------------------------------------------------------------------------
+// occluded
+// ---------------------------------------------------------------------------
+
+// 빈 BVH / 삼각형 1개 / 선형 순회와 일치 (무작위 레이, 짧은 tMax) / tMax·tMin 경계
+static void testBvhOccluded() {
+    // 빈 BVH → 항상 false
+    {
+        BVH bvh;
+        bvh.build({});
+        assert(!bvh.occluded(Ray(Point3(0, 0, 0), Vec3(0, 0, -1)), 1e-4, kInf));
+    }
+
+    // 삼각형 1개 (z = -2): 구간에 들어오면 true, 아니면 false
+    {
+        std::vector<Triangle> tris = { Triangle(Point3(-1, -1, -2), Point3(1, -1, -2), Point3(0, 1, -2)) };
+        BVH bvh;
+        bvh.build(tris);
+        Ray forward(Point3(0, 0, 0), Vec3(0, 0, -1));
+        assert(bvh.occluded(forward, 1e-4, kInf));
+        assert(bvh.occluded(forward, 1e-4, 2.0 + 1e-6));            // 바로 뒤까지
+        assert(!bvh.occluded(forward, 1e-4, 2.0 - 1e-6));           // 바로 앞까지
+        assert(!bvh.occluded(forward, 2.0 + 1e-6, kInf));           // tMin 이 교차보다 뒤
+        assert(!bvh.occluded(Ray(Point3(0, 3, 0), Vec3(0, 0, -1)), 1e-4, kInf));   // 빗나감
+    }
+
+    // 큰 씬: occluded == "선형 순회로 구간 안에 교차가 있는가"
+    {
+        const std::vector<Triangle> tris = makeBvhTestScene();
+        BVH bvh;
+        bvh.build(tris);
+
+        PCG32 rng(31, 0);
+        int rays = 0, blocked = 0;
+        for (int i = 0; i < 4000; ++i) {
+            Point3 origin(rng.nextDouble() * 6 - 3, rng.nextDouble() * 6 - 3, rng.nextDouble() * 6 - 3);
+            Vec3 d(rng.nextDouble() * 2 - 1, rng.nextDouble() * 2 - 1, rng.nextDouble() * 2 - 1);
+            if (lengthSquared(d) < 1e-6) continue;
+            Ray ray(origin, normalize(d));
+            double tMax = (i % 2 == 0) ? 0.1 + rng.nextDouble() * 5.0 : kInf;   // 절반은 짧은 구간
+
+            HitRecord rec;
+            bool expected = linearIntersect(tris, ray, 1e-4, tMax, rec);
+            assert(bvh.occluded(ray, 1e-4, tMax) == expected);
+            ++rays;
+            if (expected) ++blocked;
+
+            // 맞는 레이: 가장 가까운 교차 바로 앞에서 끊으면 false (그 앞엔 아무것도 없음)
+            if (expected) {
+                assert(!bvh.occluded(ray, 1e-4, rec.t - 1e-7));
+                assert(bvh.occluded(ray, 1e-4, rec.t + 1e-7));
+            }
+        }
+        assert(blocked > 0 && blocked < rays);
+        std::cout << "  occluded: " << rays << " rays (" << blocked << " blocked)\n";
+    }
+
+    std::cout << "[pass] BVH occluded\n";
+}
+
+// 그림자 레이 씬:
+//   floor   : y = 0, 4×4
+//   blocker : y = 1, x,z ∈ [0.4, 0.6] (작은 판)
+//   light   : y = 2, x,z ∈ [0, 1], 아래 방향
+static const char* kShadowTestObj =
+"v -2 0 -2\nv 2 0 -2\nv 2 0 2\nv -2 0 2\n"
+"v 0.4 1 0.4\nv 0.6 1 0.4\nv 0.6 1 0.6\nv 0.4 1 0.6\n"
+"v 0 2 0\nv 1 2 0\nv 1 2 1\nv 0 2 1\n"
+"usemtl floor\nf 1 4 3 2\n"
+"usemtl blocker\nf 5 8 7 6\n"
+"usemtl light\nf 9 10 11 12\n";
+
+// 광원 점까지 그림자 레이: tMax = distance × (1 − ε) 로 광원 자체는 제외
+static bool shadowBlocked(const Scene& scene, const Point3& x, const LightSample& s) {
+    constexpr double kShadowEpsilon = 1e-4;
+    return scene.occluded(Ray(x, s.wi), 1e-4, s.distance * (1.0 - kShadowEpsilon));
+}
+
+// 광원 자체 제외 / 자기 표면 제외 (tMin) / 막힌 비율 = 정확한 값 / 막는 물체가 없는 방향
+static void testSceneOccluded() {
+    ObjMesh mesh;
+    assert(loadObjString(kShadowTestObj, mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    Material light;
+    light.emission = Color(1, 1, 1);
+    assert(scene.setMaterial("light", light));
+    scene.buildLights();
+    assert(scene.lightCount() == 2);
+
+    // 광원 자체: tMax 를 거리보다 조금 길게 하면 광원에 맞음, 조금 짧게 하면 안 맞음
+    {
+        const Point3 x(-1.0, 0.0, 0.5);                              // blocker 와 상관없는 위치
+        LightSample s = scene.sampleLight(x, 0.3, 0.5, 0.5);
+        assert(s.pdfSolidAngle > 0.0);
+        assert(!shadowBlocked(scene, x, s));
+        assert(scene.occluded(Ray(x, s.wi), 1e-4, s.distance * (1.0 + 1e-4)));
+    }
+
+    // 자기 표면: 바닥 위 점에서 출발해도 tMin 덕분에 바닥 자체는 안 맞음
+    {
+        const Point3 x(-1.0, 0.0, -1.0);
+        assert(!scene.occluded(Ray(x, Vec3(0, 1, 0)), 1e-4, 10.0));                 // 위로: 아무것도 없음
+        assert(!scene.occluded(Ray(x, normalize(Vec3(1, 0.001, 0))), 1e-4, 1.0));   // 거의 바닥과 평행
+    }
+
+    // blocker 바로 아래 (0.5, 0, 0.5): 레이가 y = 1 을 지나는 점 = (x + p) / 2
+    //   → p.x, p.z ∈ [0.3, 0.7] 일 때 막힘 → 광원 넓이 1 중 0.4 × 0.4 = 0.16 이 정확한 비율
+    {
+        const Point3 x(0.5, 0.0, 0.5);
+        constexpr int kN = 200000;
+        PCG32 rng(32, 0);
+        int blocked = 0;
+        for (int i = 0; i < kN; ++i) {
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(s.pdfSolidAngle > 0.0);
+            bool b = shadowBlocked(scene, x, s);
+
+            // 테스트 쪽에서 직접 판정한 결과와 일치
+            Point3 mid = (x + s.point) * 0.5;
+            bool expected = mid.x > 0.4 && mid.x < 0.6 && mid.z > 0.4 && mid.z < 0.6;
+            bool onEdge = std::fabs(mid.x - 0.4) < 1e-9 || std::fabs(mid.x - 0.6) < 1e-9 ||
+                std::fabs(mid.z - 0.4) < 1e-9 || std::fabs(mid.z - 0.6) < 1e-9;
+            if (!onEdge) assert(b == expected);
+            if (b) ++blocked;
+        }
+        double fraction = static_cast<double>(blocked) / kN;
+        std::cout << "  shadow fraction under blocker: " << fraction << " (exact 0.16)\n";
+        assert(std::fabs(fraction - 0.16) < 0.005);                  // 표준오차 ≈ 0.0008
+    }
+
+    // blocker 와 먼 점: 어떤 광원 점으로 가도 안 막힘
+    {
+        const Point3 x(-1.5, 0.0, 1.5);
+        PCG32 rng(33, 0);
+        for (int i = 0; i < 5000; ++i) {
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(s.pdfSolidAngle > 0.0);
+            assert(!shadowBlocked(scene, x, s));
+        }
+    }
+
+    std::cout << "[pass] Scene occluded\n";
+}
+
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -2134,6 +2439,9 @@ int main() {
     testObjLoader();
     testSampleUniformTriangle();
     testSceneLights();
+    testSampleLight();
+    testBvhOccluded();
+    testSceneOccluded();
 
     std::cout << "All unit tests passed.\n";
 

@@ -28,6 +28,8 @@ public:
 	static constexpr int kMaxPrimsInLeaf = 4;
 	void build(const std::vector<Triangle>& input);
 	bool intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const;
+	bool occluded(const Ray& ray, double tMin, double tMax) const;
+
 	int nodeCount() const { return static_cast<int>(nodes.size()); }
 	int triangleCount() const { return static_cast<int>(triangles.size()); }
 	const std::vector<BVHNode>& getNodes() const { return nodes; }

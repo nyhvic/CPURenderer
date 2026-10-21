@@ -21,6 +21,7 @@ public:
 	void buildLights();
 
 	bool intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const;
+	bool occluded(const Ray& ray, double tMin, double tMax)const;
 
 	int materialID(const HitRecord& rec)const; //returns mesh's index, bvh.getTriangles()[k]  ==  mesh.triangles[ bvh.primIndices[k] ]
 	const std::string& materialName(int id)const;
@@ -28,6 +29,9 @@ public:
 	int selectLight(double u, double& pmf) const; //returns lights index, pmf = lights[i]'s pmf
 	Point3 sampleLightPoint(double u0, double u1, double u2, int& lightIndex, double& pdfArea)const; 
 	// returns a uniform point on light source selected propotional to area. lightIndex = selectLight(u0,pmf) pdfArea = 1 / totalLightArea.
+	// pdf for area
+	LightSample sampleLight(const Point3& x, double u0, double u1, double u2)const;
+	// returns LightSample using sampleLightPoint
 
 	bool setMaterial(const std::string& name, const Material& material);
 	const Material& material(int id)const;

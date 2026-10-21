@@ -12,19 +12,19 @@
 #include"scene/obj_loader.h"
 #include"scene/scene.h"
 #include"scene/material.h"
-#include"sampling/sampling.h"
 
 constexpr int kRenderWidth = 800;
 constexpr int kRenderHeight = 450;
-constexpr double kVFovDegrees = 90.0;
+constexpr double kVFovDegrees = 45.0;
 constexpr double kTMin = 1e-4;
 constexpr double kTMax = std::numeric_limits<double>::infinity();
-constexpr int kSamplesPerPixel = 32; //spp
+constexpr int kSamplesPerPixel = 64; //spp
 constexpr uint64_t kSeed = 42;
 constexpr unsigned kThreadCount = 9;
+constexpr double kShadowEpsilon = 1e-12;
 
-enum class DebugView { Normal, MaterialId };
-constexpr DebugView kDebugView = DebugView::MaterialId;
+enum class DebugView { Normal, MaterialId, Visibility };
+constexpr DebugView kDebugView = DebugView::Visibility;
 
 static bool savePPM(const Image& image, const std::string& filename);
 static bool savePFM(const Image& image, const std::string& filename);
@@ -142,6 +142,17 @@ static Color renderPixel(int x, int y, const Camera& camera, const Scene& scene,
         }
         else if constexpr (kDebugView == DebugView::MaterialId) {
             sum += hit ? materialColor(scene.materialID(rec)) : skyColor(ray);
+        }
+        else if constexpr (kDebugView == DebugView::Visibility) {
+            if (!hit)continue;
+            const Point3 x = rec.hitPoint;
+            const Color& em = scene.material(scene.materialID(rec)).emission;
+            if (em.x > 0 || em.y > 0 || em.z > 0) { sum += Color(1, 1, 1); continue; }
+            Vec3 n = rec.normal;
+            if (dot(n, ray.direction) > 0) n = -n;
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            if (s.pdfSolidAngle <= 0 || dot(n, s.wi) <= 0 || scene.occluded(Ray(x,s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) continue;
+            sum += Color(1, 1, 1);
         }
     }
     return sum / kSamplesPerPixel;

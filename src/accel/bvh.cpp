@@ -117,3 +117,36 @@ bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) co
 	}
 	return hit;
 }
+
+bool BVH::occluded(const Ray& ray, double tMin, double tMax)const {
+	if (nodes.empty()) return false;
+
+	Vec3 invDir(1.0 / ray.direction.x, 1.0 / ray.direction.y, 1.0 / ray.direction.z);
+	int dirIsNeg[3] = { invDir.x < 0, invDir.y < 0, invDir.z < 0 };
+
+	int stack[64];
+	int stackSize = 0;
+	stack[stackSize++] = 0; // start with root node
+	HitRecord tmp;
+
+	while (stackSize > 0) {
+		int nodeIndex = stack[--stackSize];
+		const BVHNode& node = nodes[nodeIndex];
+		if (!node.bounds.intersect(ray, invDir, tMin, tMax)) continue;
+		if (node.isLeaf()) {
+			for (int i = 0; i < node.primCount; ++i) {
+				int primIndex = primIndices[node.firstPrim + i];
+				if (triangles[node.firstPrim + i].intersect(ray, tMin, tMax, tmp)) {
+					return true;
+				}
+			}
+		}
+		else {
+			assert(stackSize + 2 <= 64); // ensure we don't overflow the stack)
+			stack[stackSize++] = node.leftChild + 1 - dirIsNeg[node.splitAxis]; // push the child opposite to the ray direction first
+			stack[stackSize++] = node.leftChild + dirIsNeg[node.splitAxis]; // push the child in the direction of the ray
+
+		}
+	}
+	return false;
+}

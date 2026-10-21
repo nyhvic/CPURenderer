@@ -108,3 +108,37 @@ Point3 Scene::sampleLightPoint(double u0, double u1, double u2, int& lightIndex,
 	pdfArea = pmf / lights[lightIndex].area;
 	return sampleUniformTriangle(lights[lightIndex].tri, u1, u2);
 }
+
+LightSample Scene::sampleLight(const Point3& x, double u0, double u1, double u2)const {
+	LightSample s;
+	if (lights.empty())return s;
+
+	int idx = 0;
+	double pdfArea = 0.0;
+
+	Point3 p = sampleLightPoint(u0, u1, u2, idx, pdfArea);
+	const AreaLight& l = lights[idx];
+	Vec3 n = normalize(cross(l.tri.v1 - l.tri.v0, l.tri.v2 - l.tri.v0)); // n_p
+
+	Vec3 d = p - x;
+	double dist2 = lengthSquared(d);
+	if (dist2 <= 0.0)return s;
+
+	double dist = std::sqrt(dist2);
+	Vec3 wi = d / dist; // wi = normalize(p - x)
+
+	double cosLight = dot(n, -wi); // \cos\theta_x = n_p * (-wi)
+	if (cosLight <= 0.0)return s; // x is behind the lightsource
+
+	s.point = p;
+	s.normal = n;
+	s.radiance = l.radiance; // L_e(p)
+	s.wi = wi;
+	s.distance = dist;
+	s.pdfSolidAngle = pdfArea * dist2 / cosLight; //pdf_w = pdf_A * | p - x | ^ 2 / \cos\theta_p
+	return s;
+}
+
+bool Scene::occluded(const Ray& ray, double tMin, double tMax)const {
+	return bvh.occluded(ray, tMin, tMax);
+}
