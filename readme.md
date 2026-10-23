@@ -11,6 +11,26 @@
 - 매크로: UPPER_SNAKE_CASE (RENDERER_OUTPUT_DIR)
 - 약어는 대문자 유지 (BVH, writePPM, hasNaN), 단위는 일반 단어처럼 (elapsedMs)
 
+#### 커밋메시지 양식
+
+- TODO는 코드 안에 적기
+- 제목 : Add or Fix, ... summary (day n)
+- 본문 : - (파일 :) 새로 만들거나 이름을 바꾼 타입과 함수
+
+#### 예시
+Split main.cpp(render, integrator) (day 15A)
+
+Split rendering out of main.cpp into renderer and integrator
+
+- render/integrator: radiance(scene, ray, rng, RenderMode) with
+  Normal / MaterialID / Visibility modes (Direct stubbed)
+- render/renderer: RendererSettings, render() with per-pixel RNG
+  and multithreaded row dispatch
+- main.cpp: loadCornellBox, camera setup, render, save only
+- Integrators are free functions for now (no state); move to
+  classes once parameters/state appear (path depth, ReSTIR buffers)
+
+
 #### 고려 중(아직 아님)
 - class의 private 멤버 변수: m + PascalCase (mNodes, mImageWidth)
 - public 필드, struct 멤버: 접두사 없이 camelCase (x, origin, hitPoint)

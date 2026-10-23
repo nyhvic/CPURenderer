@@ -4,6 +4,11 @@
 - 조건문, 조건 루프 없애고 CPU branch operation 최소화해 성능 향상하는 기법.  
 - AABB slab test(intersection) 코드에 사용.  
 
+### CPU vs GPU
+- day 15의 integrator 코드에선 switch case 사용(ray 하나마다 호출되며 render mode 검사함)
+- mode가 실행 시간에 고정이며, CPU 프로그래밍에서 branch prediction 비용이 매우 낮아서 괜찮다!
+- GPU에서는 #ifndf로 컴파일 타임에 결정하도록 하거나 integrator 상속하는 구조로 바꿔야 함
+
 ## BVH (Bounding Volume Hierarchy)
 
 ### 왜 쓰나

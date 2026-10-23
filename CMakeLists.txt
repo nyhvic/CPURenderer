@@ -33,6 +33,8 @@ add_library(renderer_core STATIC
     src/accel/bvh.cpp
     src/scene/obj_loader.cpp
     src/scene/scene.cpp
+    src/render/integrator.cpp
+    src/render/renderer.cpp
 )
 
 # PUBLIC: propagated to every target that links renderer_core.

@@ -1,0 +1,86 @@
+#include"render/integrator.h"
+#include<limits>
+
+constexpr double kTMin = 1e-4;
+constexpr double kTMax = std::numeric_limits<double>::infinity();
+constexpr double kShadowEpsilon = 1e-4;
+
+static Color radianceNormal(const Scene& scene, const Ray& ray);
+static Color radianceMaterialID(const Scene& scene, const Ray& ray);
+static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng);
+
+static Color skyColor(const Ray& ray);
+static Color normalToColor(const Vec3& normal);
+static Color materialColor(int id);
+
+Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, RenderMode mode) {
+	// in CPU renderer, render mode's switch case overhead is fewer
+	// TODO : after direct, indirect, and so on..., make it Integrator class
+	switch (mode){
+	case RenderMode::Normal:
+		return radianceNormal(scene, ray);
+	case RenderMode::MaterialID:
+		return radianceMaterialID(scene, ray);
+	case RenderMode::Visibility:
+		return radianceVisibility(scene, ray, rng);
+	case RenderMode::Direct:
+		return Color(0, 0, 0);
+	}
+
+	return Color(0, 0, 0);
+}
+
+static Color radianceNormal(const Scene& scene, const Ray& ray) {
+	HitRecord rec;
+	if (scene.intersect(ray, kTMin, kTMax, rec)) return normalToColor(rec.normal);
+	return skyColor(ray);
+}
+
+static Color radianceMaterialID(const Scene& scene, const Ray& ray) {
+	HitRecord rec;
+	if (scene.intersect(ray, kTMin, kTMax, rec)) return materialColor(scene.materialID(rec));
+	return skyColor(ray);
+}
+
+static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng) {
+	HitRecord rec;
+	if (!scene.intersect(ray, kTMin, kTMax, rec)) return Color(0,0,0);
+
+	const Point3 x = rec.hitPoint;
+	const Color& em = scene.material(scene.materialID(rec)).emission;
+	if (em.x > 0 || em.y > 0 || em.z > 0) return Color(1, 1, 1);
+	Vec3 n = rec.normal;
+	if (dot(n, ray.direction) > 0) n = -n;
+	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+	if (s.pdfSolidAngle <= 0 || dot(n, s.wi) <= 0 || scene.occluded(Ray(x, s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) return Color(0, 0, 0);
+	return Color(1, 1, 1);
+}
+
+static Color skyColor(const Ray& ray) {
+	double s = 0.5 * (ray.direction.y + 1.0);
+	return (1.0 - s) * Color(1.0, 1.0, 1.0) + s * Color(0.5, 0.7, 1.0);
+}
+
+static Color normalToColor(const Vec3& normal) {
+	// just to see sphere's normal, and map to RGB color
+	return 0.5 * (normal + Color(1, 1, 1));
+}
+
+static Color materialColor(int id) {
+	static const Color kPalette[] = {
+		Color(0.90, 0.10, 0.10),   // red
+		Color(0.10, 0.80, 0.10),   // green
+		Color(0.15, 0.30, 0.95),   // blue
+		Color(0.95, 0.85, 0.10),   // yellow
+		Color(0.10, 0.85, 0.85),   // cyan
+		Color(0.90, 0.15, 0.85),   // magenta
+		Color(1.00, 0.50, 0.05),   // orange
+		Color(0.55, 0.25, 0.85),   // purple
+		Color(0.95, 0.95, 0.95),   // white
+		Color(0.50, 0.50, 0.50),   // gray
+	};
+	constexpr int kPaletteSize = static_cast<int>(sizeof(kPalette) / sizeof(kPalette[0]));
+
+	if (id < 0) return Color(0, 0, 0);        // invalid id → black
+	return kPalette[id % kPaletteSize];
+}
