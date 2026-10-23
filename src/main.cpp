@@ -103,7 +103,7 @@ int main() {
     settings.samplesPerPixel = 64;
     settings.seed = 42;
     settings.threadCount = 0;
-    settings.mode = RenderMode::Normal;
+    settings.mode = RenderMode::Direct;
 
     Scene scene;
     if(!loadCornellBox(scene))return 1;
