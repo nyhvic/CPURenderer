@@ -1,4 +1,5 @@
 #include"render/integrator.h"
+#include"render/bsdf.h"
 #include<limits>
 
 constexpr double kTMin = 1e-4;
@@ -8,6 +9,7 @@ constexpr double kShadowEpsilon = 1e-4;
 static Color radianceNormal(const Scene& scene, const Ray& ray);
 static Color radianceMaterialID(const Scene& scene, const Ray& ray);
 static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng);
+static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng);
 
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
@@ -24,7 +26,7 @@ Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, RenderMode mode) 
 	case RenderMode::Visibility:
 		return radianceVisibility(scene, ray, rng);
 	case RenderMode::Direct:
-		return Color(0, 0, 0);
+		return radianceDirect(scene, ray, rng);
 	}
 
 	return Color(0, 0, 0);
@@ -83,4 +85,36 @@ static Color materialColor(int id) {
 
 	if (id < 0) return Color(0, 0, 0);        // invalid id → black
 	return kPalette[id % kPaletteSize];
+}
+
+Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, const Vec3& wo, const Material& material, PCG32& rng) {
+	// at x, f(wo,wi) * L_e * V * \cos\theta_x / pdf_w
+	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+	if (s.pdfSolidAngle <= 0) return Color(0.0);
+
+	double cosX = dot(n, s.wi); //cos\theta_x
+	if (cosX <= 0) return Color(0.0);
+
+	Color f = evalBSDF(material, n, wo, s.wi); // f(wo,wi)
+	if (isBlack(f)) return Color(0.0);
+
+	if(scene.occluded(Ray(x, s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) return Color(0.0); // V
+
+	// s.radiance = L_e
+	return f * s.radiance * (cosX / s.pdfSolidAngle); // element-wise
+}
+
+static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
+	HitRecord rec;
+	if (!scene.intersect(ray, kTMin, kTMax, rec)) return Color(0.0);
+
+	const Material& m = scene.material(scene.materialID(rec));
+	Vec3 wo = -ray.direction;
+
+	Color L(0.0);
+	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission;
+	
+	Vec3 n = faceForward(rec.normal, ray.direction);
+	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng);
+	return L;
 }

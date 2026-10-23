@@ -32,6 +32,8 @@
 #include "scene/obj_loader.h"
 #include"scene/scene.h"
 #include"sampling/sampling.h"
+#include"render/bsdf.h"
+#include"render/integrator.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -2419,6 +2421,226 @@ static void testSceneOccluded() {
 
 
 // ---------------------------------------------------------------------------
+// BSDF / Direct lighting
+// ---------------------------------------------------------------------------
+
+// 값 / 반쪽 검사 / 에너지 보존 (∫ f cosθ dω = albedo)
+static void testEvalBSDF() {
+    Material m;
+    m.albedo = Color(0.2, 0.5, 0.9);
+    const Vec3 n(0, 1, 0);
+    const Vec3 up = normalize(Vec3(0.3, 1.0, -0.2));
+    const Vec3 down = normalize(Vec3(0.1, -1.0, 0.4));
+
+    // 같은 쪽이면 albedo / π (방향과 무관한 상수)
+    assert(approx(evalBSDF(m, n, up, up), m.albedo / kPi));
+    assert(approx(evalBSDF(m, n, up, normalize(Vec3(-0.8, 0.2, 0.5))), m.albedo / kPi));
+
+    // wo 나 wi 가 반대쪽이면 0
+    assert(isBlack(evalBSDF(m, n, up, down)));
+    assert(isBlack(evalBSDF(m, n, down, up)));
+    assert(isBlack(evalBSDF(m, n, down, down)));
+    // 정확히 지평선 위 (cos = 0) 도 0
+    assert(isBlack(evalBSDF(m, n, up, Vec3(1, 0, 0))));
+
+    // 에너지 보존: 반구 균등 샘플링 (pdf = 1 / 2π) 으로 ∫ f cosθ dω 추정 ≈ albedo
+    {
+        constexpr int kN = 200000;
+        PCG32 rng(41, 0);
+        Color sum(0.0);
+        for (int i = 0; i < kN; ++i) {
+            double z = rng.nextDouble();                         // cosθ ∈ [0, 1) 균등 → 반구 균등
+            double r = std::sqrt(std::max(0.0, 1.0 - z * z));
+            double phi = 2.0 * kPi * rng.nextDouble();
+            Vec3 wi(r * std::cos(phi), z, r * std::sin(phi));    // n = +y 쪽 반구
+            sum += evalBSDF(m, n, up, wi) * (dot(n, wi) * 2.0 * kPi);
+        }
+        Color estimate = sum / kN;
+        std::cout << "  Lambertian energy: (" << estimate.x << ", " << estimate.y << ", " << estimate.z
+            << ") vs albedo (0.2, 0.5, 0.9)\n";
+        assert(approx(estimate, m.albedo, 0.01));
+    }
+
+    std::cout << "[pass] evalBSDF\n";
+}
+
+// 꼭짓점 4개 (반시계) 사각형의 코사인 가중 입체각 = 삼각형 2개의 합
+static double quadProjectedSolidAngle(const Point3& a, const Point3& b, const Point3& c, const Point3& d,
+    const Point3& x, const Vec3& n) {
+    return triangleProjectedSolidAngle(Triangle(a, b, c), x, n) + triangleProjectedSolidAngle(Triangle(a, c, d), x, n);
+}
+
+// NEE 평균을 정답과 비교 (채널별 상대 오차)
+static void checkDirectMean(const Scene& scene, const Point3& x, const Vec3& n, const Vec3& wo,
+    const Material& m, const Color& expected, uint64_t seed, const char* label) {
+    constexpr int kN = 400000;
+    PCG32 rng(seed, 0);
+    Color sum(0.0);
+    for (int i = 0; i < kN; ++i) sum += estimateDirectLight(scene, x, n, wo, m, rng);
+    Color mean = sum / kN;
+    std::cout << "  " << label << ": NEE (" << mean.x << ", " << mean.y << ", " << mean.z
+        << "), exact (" << expected.x << ", " << expected.y << ", " << expected.z << ")\n";
+    for (int c = 0; c < 3; ++c) {
+        assert(expected[c] > 0.0);
+        assert(std::fabs(mean[c] - expected[c]) / expected[c] < 0.01);
+    }
+}
+
+// 가려짐 없는 두 광원 / blocker 가 일부를 가림 / 표면 뒤쪽 wo / 광원이 표면 아래쪽 반구
+static void testEstimateDirectLight() {
+    // Day 13 씬: lightA (x,z ∈ [0,1], y = 2, L_e = (1,2,3)), lightB (x ∈ [-3,-1], z ∈ [0,1], y = 2, L_e = (4,5,6))
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB, floor;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    floor.albedo = Color(0.5, 0.6, 0.7);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    assert(scene.setMaterial("floor", floor));
+    scene.buildLights();
+
+    const Vec3 n(0, 1, 0);
+    const Vec3 wo = normalize(Vec3(0.2, 1.0, 0.3));          // 카메라 방향 (Lambertian 이라 결과와 무관)
+
+    // 가려짐 없음: 바닥 위 두 점
+    {
+        const Point3 points[] = { Point3(0.5, 0.0, 0.5), Point3(-1.2, 0.0, 1.5) };
+        uint64_t seed = 42;
+        for (const Point3& x : points) {
+            double psaA = quadProjectedSolidAngle(Point3(0, 2, 0), Point3(1, 2, 0), Point3(1, 2, 1), Point3(0, 2, 1), x, n);
+            double psaB = quadProjectedSolidAngle(Point3(-3, 2, 0), Point3(-1, 2, 0), Point3(-1, 2, 1), Point3(-3, 2, 1), x, n);
+            Color expected = (floor.albedo / kPi) * (lightA.emission * psaA + lightB.emission * psaB);
+            checkDirectMean(scene, x, n, wo, floor, expected, seed++, "unoccluded");
+        }
+    }
+
+    // 표면 뒤쪽에서 보는 경우 (wo 가 n 반대쪽) → 항상 0
+    {
+        PCG32 rng(50, 0);
+        for (int i = 0; i < 1000; ++i) {
+            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), n, -wo, floor, rng)));
+        }
+    }
+
+    // 광원이 표면 아래쪽 반구에 있는 경우 (n = -y) → 항상 0
+    {
+        PCG32 rng(51, 0);
+        for (int i = 0; i < 1000; ++i) {
+            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), Vec3(0, -1, 0), Vec3(0, -1, 0), floor, rng)));
+        }
+    }
+
+    // blocker 가 일부를 가림 (Day 14 그림자 씬): x = (0.5, 0, 0.5) 에서 광원의 [0.3, 0.7]² 부분이 가려짐
+    //   정답 = (albedo / π) · L_e · (전체 광원 − 가려진 부분) 의 코사인 가중 입체각
+    {
+        ObjMesh mesh;
+        assert(loadObjString(kShadowTestObj, mesh));
+        Scene shadowScene;
+        assert(shadowScene.build(std::move(mesh)));
+        Material light, white;
+        light.emission = Color(2, 3, 4);
+        white.albedo = Color(0.8, 0.7, 0.6);
+        assert(shadowScene.setMaterial("light", light));
+        assert(shadowScene.setMaterial("floor", white));
+        shadowScene.buildLights();
+
+        const Point3 x(0.5, 0, 0.5);
+        double full = quadProjectedSolidAngle(Point3(0, 2, 0), Point3(1, 2, 0), Point3(1, 2, 1), Point3(0, 2, 1), x, n);
+        double blocked = quadProjectedSolidAngle(Point3(0.3, 2, 0.3), Point3(0.7, 2, 0.3), Point3(0.7, 2, 0.7), Point3(0.3, 2, 0.7), x, n);
+        Color expected = (white.albedo / kPi) * light.emission * (full - blocked);
+        checkDirectMean(shadowScene, x, n, wo, white, expected, 60, "partially occluded");
+    }
+
+    std::cout << "[pass] estimateDirectLight\n";
+}
+
+// radiance(Direct): 광원 앞면을 보면 L_e 그대로, 뒷면이면 0, 빗나가면 0, 바닥은 NEE 와 같은 평균
+static void testRadianceDirect() {
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB, floor;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    floor.albedo = Color(0.5, 0.6, 0.7);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    assert(scene.setMaterial("floor", floor));
+    scene.buildLights();
+
+    PCG32 rng(70, 0);
+
+    // 아래에서 lightA 를 올려다봄 (앞면): 광원 위의 NEE 는 같은 평면이라 0 → 정확히 L_e
+    for (int i = 0; i < 100; ++i) {
+        Color L = radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, 1, 0)), rng, RenderMode::Direct);
+        assert(approx(L, lightA.emission));
+    }
+
+    // 위에서 lightA 를 내려다봄 (뒷면): 방출 없음, NEE 도 0
+    for (int i = 0; i < 100; ++i) {
+        Color L = radiance(scene, Ray(Point3(0.5, 3.0, 0.5), Vec3(0, -1, 0)), rng, RenderMode::Direct);
+        assert(isBlack(L));
+    }
+
+    // 아무것도 없는 방향 → 0
+    assert(isBlack(radiance(scene, Ray(Point3(0, 1, 0), Vec3(1, 0, 0)), rng, RenderMode::Direct)));
+
+    // 바닥을 비스듬히 봄: 평균이 정확한 직접 조명과 같음 (방출 없음)
+    {
+        const Point3 x(0.5, 0.0, 0.5);
+        const Point3 eye(0.5 + 0.5, 0.8, 0.5 + 0.3);              // 광원 아래, 바닥 위
+        Ray ray(eye, normalize(x - eye));
+        constexpr int kN = 400000;
+        Color sum(0.0);
+        for (int i = 0; i < kN; ++i) sum += radiance(scene, ray, rng, RenderMode::Direct);
+        Color mean = sum / kN;
+
+        const Vec3 n(0, 1, 0);
+        double psaA = quadProjectedSolidAngle(Point3(0, 2, 0), Point3(1, 2, 0), Point3(1, 2, 1), Point3(0, 2, 1), x, n);
+        double psaB = quadProjectedSolidAngle(Point3(-3, 2, 0), Point3(-1, 2, 0), Point3(-1, 2, 1), Point3(-3, 2, 1), x, n);
+        Color expected = (floor.albedo / kPi) * (lightA.emission * psaA + lightB.emission * psaB);
+        std::cout << "  radiance(Direct) on floor: (" << mean.x << ", " << mean.y << ", " << mean.z
+            << "), exact (" << expected.x << ", " << expected.y << ", " << expected.z << ")\n";
+        for (int c = 0; c < 3; ++c) assert(std::fabs(mean[c] - expected[c]) / expected[c] < 0.01);
+    }
+
+    // 감기는 방향이 반대인 바닥 (기하 법선이 -y, 카메라와 광원은 +y 쪽):
+    // face-forward 로 법선을 뒤집어야 정상 바닥과 같은 결과
+    {
+        std::string flipped = kLightTestObj;
+        const std::string from = "f 1 4 3 2";
+        flipped.replace(flipped.find(from), from.size(), "f 1 2 3 4");
+        ObjMesh mesh;
+        assert(loadObjString(flipped, mesh));
+        Scene flippedScene;
+        assert(flippedScene.build(std::move(mesh)));
+        assert(flippedScene.setMaterial("lightA", lightA));
+        assert(flippedScene.setMaterial("lightB", lightB));
+        assert(flippedScene.setMaterial("floor", floor));
+        flippedScene.buildLights();
+
+        const Point3 x(0.5, 0.0, 0.5);
+        const Point3 eye(1.0, 0.8, 0.8);
+        Ray ray(eye, normalize(x - eye));
+        HitRecord rec;
+        assert(flippedScene.intersect(ray, 1e-4, kInf, rec));
+        assert(rec.normal.y < 0);                                  // 기하 법선이 아래를 향하는지 (전제 확인)
+
+        constexpr int kN = 200000;
+        Color sum(0.0);
+        for (int i = 0; i < kN; ++i) sum += radiance(flippedScene, ray, rng, RenderMode::Direct);
+        Color mean = sum / kN;
+
+        const Vec3 n(0, 1, 0);
+        double psaA = quadProjectedSolidAngle(Point3(0, 2, 0), Point3(1, 2, 0), Point3(1, 2, 1), Point3(0, 2, 1), x, n);
+        double psaB = quadProjectedSolidAngle(Point3(-3, 2, 0), Point3(-1, 2, 0), Point3(-1, 2, 1), Point3(-3, 2, 1), x, n);
+        Color expected = (floor.albedo / kPi) * (lightA.emission * psaA + lightB.emission * psaB);
+        for (int c = 0; c < 3; ++c) assert(std::fabs(mean[c] - expected[c]) / expected[c] < 0.015);
+    }
+
+    std::cout << "[pass] radiance (Direct)\n";
+}
+
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 int main() {
@@ -2442,6 +2664,9 @@ int main() {
     testSampleLight();
     testBvhOccluded();
     testSceneOccluded();
+    testEvalBSDF();
+    testEstimateDirectLight();
+    testRadianceDirect();
 
     std::cout << "All unit tests passed.\n";
 

@@ -36,12 +36,6 @@ Split rendering out of main.cpp into renderer and integrator
 - public 필드, struct 멤버: 접두사 없이 camelCase (x, origin, hitPoint)
 - 변경 가능한 전역 변수: g + PascalCase (가급적 쓰지 않음)
 
-
-#### 성능 측정 양식(2026.10.16)  
-- 사양  
-- 실행 상황 설명(18thred) 등등  
-- 5~10회 실행(실행횟수 표기) 후실행 시간 median  
-
 #### TODO : 파일 구조, 함수 프로토타입, 설명 등등(주석으로 정리 or readme, or 둘다)
 
 

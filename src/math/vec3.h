@@ -11,6 +11,7 @@ struct Vec3 {
 	double z = 0;
 
 	Vec3() = default;
+	explicit Vec3(double val) : x(val), y(val), z(val){}
 	Vec3(double x, double y, double z) : x(x), y(y), z(z) {}
 
 	double operator[] (size_t i) const {
@@ -126,3 +127,7 @@ inline Vec3 componentMin(const Vec3& u, const Vec3& v) {
 inline Vec3 componentMax(const Vec3& u, const Vec3& v) {
 	return { std::max(u.x, v.x), std::max(u.y, v.y), std::max(u.z, v.z) };
 }
+
+inline bool isBlack(const Color& c) { return c.x == 0.0 && c.y == 0.0 && c.z == 0.0; }
+inline double maxComponent(const Vec3& v) { return std::max(v.x, std::max(v.y, v.z)); }
+inline Vec3 faceForward(const Vec3& n, const Vec3& rayDir) { return dot(n, rayDir) > 0 ? -n : n; }
