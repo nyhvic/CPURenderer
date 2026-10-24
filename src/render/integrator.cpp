@@ -89,7 +89,8 @@ static Color materialColor(int id) {
 }
 
 Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, const Vec3& wo, const Material& material, PCG32& rng) {
-	// at x, f(wo,wi) * L_e * V * \cos\theta_x / pdf_w
+	// at x, f(wo,wi) * L_e * V * \cos\theta_x / pdf_w = \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
+	// TODO : unify notation
 	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
 	if (s.pdfSolidAngle <= 0) return Color(0.0);
 
@@ -106,6 +107,7 @@ Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, co
 }
 
 static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
+	// L_{e,1,0} + \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
 	HitRecord rec;
 	if (!scene.intersect(ray, kTMin, kTMax, rec)) return Color(0.0);
 
@@ -113,31 +115,50 @@ static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
 	Vec3 wo = -ray.direction;
 
 	Color L(0.0);
-	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission; // m is light source
+	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission; // m is light source, L_{e,1,0}
 	
 	Vec3 n = faceForward(rec.normal, ray.direction);
-	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng);
+	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng); // \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
 	return L;
 }
 
 static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator) {
+	/*
+		L(p_1, w_0) \approx \sum_{i=0}^{D} \beta_i L_{e,i+1,i}
+		  &= L_{e,10} \\
+		  &+ \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} } \\
+		  &+ \frac{ f_{s,210}^{\bot} f_{s,321}^{\bot} L_{e,32} }{ p_{w_{1}} \, p_{w_{2}} } \\
+		  &+ \frac{ f_{s,210}^{\bot} f_{s,321}^{\bot} f_{s,432}^{\bot} L_{e,43} }{ p_{w,_{1}} \, p_{w_{2}} \, p_{w_{3}} } \\
+		  &+ \cdots
+
+		\beta_0 = 1, \beta_{i+1} = \beta_i \, f_{s,i+2,i+1,i}^{\bot} / p_{w_{i+1}}
+
+		p_0 = camera, p_{i+1} = first hit from p_i, D = maxDepth
+		w_i                  : p_i <- p_{i+1}   (= wo at p_{i+1})
+		L_{e,i+1,i}          : L_e(p_i <- p_{i+1}), front face of an emitter only
+		f_{s,i+2,i+1,i}^{\bot} : f_s(p_i <- p_{i+1} <- p_{i+2}) \cos\theta_{i+1}   (face-forwarded normal)
+		p_{w_{i+1}}            : solid angle pdf of sampling w_{i+1} (p_{i+1} -> p_{i+2}) at p_{i+1}
+		*/
 	Color L(0.0);
 	Color beta(1.0);
 	HitRecord rec;
 	Ray r = ray;
 
-	for (int bounce = 0; ; ++bounce) {
+	for (int i = 0; ; ++i) {
+		// direct emission
 		if (!scene.intersect(r, kTMin, kTMax, rec))break;
-		const Material& m = scene.material(scene.materialID(rec));
-		Vec3 wo = -r.direction;
+		const Material& m = scene.material(scene.materialID(rec)); // p_{i+1} 's material
+		Vec3 wo = -r.direction; // w_i : p_{i} <- p_{i+1}
 
-		if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += beta * m.emission; // m is light source
-		if (bounce == integrator.maxDepth)break;
+		if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += beta * m.emission; // m is light source, beta_{i}* L_{e,i+1,i}
 
-		Vec3 n = faceForward(rec.normal, r.direction);
+		if (i == integrator.maxDepth)break;
+
+		// BSDF sampling
+		Vec3 n = faceForward(rec.normal, r.direction); // p_{i+1}'s normal, same side as wo 
 		BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
 		if (s.pdfSolidAngle <= 0)break;
-		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle);
+		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
 		if (isBlack(beta))break;
 		r = Ray(rec.hitPoint, s.wi);
 	}
