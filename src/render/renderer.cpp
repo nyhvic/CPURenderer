@@ -42,7 +42,7 @@ static Color renderPixel(int x, int y, const Camera& camera, const Scene& scene,
         Ray ray = camera.generateRay(x + u, y + v); // generates ray at random position in pixel
         HitRecord rec;
 
-        sum += radiance(scene, ray, rng, settings.mode);
+        sum += radiance(scene, ray, rng, settings.integrator);
     }
     return sum / settings.samplesPerPixel;
 }

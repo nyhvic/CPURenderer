@@ -103,7 +103,8 @@ int main() {
     settings.samplesPerPixel = 64;
     settings.seed = 42;
     settings.threadCount = 0;
-    settings.mode = RenderMode::Direct;
+    settings.integrator.mode = RenderMode::PathBSDF;
+    settings.integrator.maxDepth = 8;
 
     Scene scene;
     if(!loadCornellBox(scene))return 1;

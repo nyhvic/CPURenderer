@@ -1,8 +1,12 @@
+# 배운 부분들 정리
+
 ## Branchless Programming
 
 ### 왜
 - 조건문, 조건 루프 없애고 CPU branch operation 최소화해 성능 향상하는 기법.  
 - AABB slab test(intersection) 코드에 사용.  
+- math/frame 코드에서 fromNoaml, orthogonal basis 코드에 사용.(Duff et al. 2017, “Building an Orthonormal Basis, Revisited)
+- 
 
 ### CPU vs GPU
 - day 15의 integrator 코드에선 switch case 사용(ray 하나마다 호출되며 render mode 검사함)
@@ -60,3 +64,10 @@
 
 #### +?
 여러 이미지 저장 형식 / 색 표현(RGB,HSV) 등등 인지하고 호환 고려  
+
+## 샘플링
+
+### sphere, hemisphere sampling
+- $u_1,u_2\ ~\ U\[0,1\]$을 이용하여 구, 반구를 샘플링 할 때 면적에 따른 왜곡이 발생하지 않도록 
+- inverse transform sampling 또는 Shirley–Chiu(구) method를 사용해야 한다.
+- sampling/sampling sampleCosineHemisphere에선 inverse transform 사용함.

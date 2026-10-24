@@ -11,7 +11,7 @@ struct RendererSettings {
 	int samplesPerPixel = 64;
 	unsigned threadCount = 0; // 0 - all hardware threads
 	uint64_t seed = 42;
-	RenderMode mode = RenderMode::Visibility;
+	IntegratorSettings integrator;
 };
 
 Image render(const Scene& scene, const Camera& camera, const RendererSettings& settings);

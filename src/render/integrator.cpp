@@ -10,15 +10,16 @@ static Color radianceNormal(const Scene& scene, const Ray& ray);
 static Color radianceMaterialID(const Scene& scene, const Ray& ray);
 static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng);
 static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng);
+static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator);
 
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
 static Color materialColor(int id);
 
-Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, RenderMode mode) {
+Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator) {
 	// in CPU renderer, render mode's switch case overhead is fewer
 	// TODO : after direct, indirect, and so on..., make it Integrator class
-	switch (mode){
+	switch (integrator.mode) {
 	case RenderMode::Normal:
 		return radianceNormal(scene, ray);
 	case RenderMode::MaterialID:
@@ -27,8 +28,9 @@ Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, RenderMode mode) 
 		return radianceVisibility(scene, ray, rng);
 	case RenderMode::Direct:
 		return radianceDirect(scene, ray, rng);
+	case RenderMode::PathBSDF:
+		return radiancePathBSDF(scene, ray, rng, integrator);
 	}
-
 	return Color(0, 0, 0);
 }
 
@@ -51,8 +53,7 @@ static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng) 
 	const Point3 x = rec.hitPoint;
 	const Color& em = scene.material(scene.materialID(rec)).emission;
 	if (em.x > 0 || em.y > 0 || em.z > 0) return Color(1, 1, 1);
-	Vec3 n = rec.normal;
-	if (dot(n, ray.direction) > 0) n = -n;
+	Vec3 n = faceForward(rec.normal, ray.direction);
 	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
 	if (s.pdfSolidAngle <= 0 || dot(n, s.wi) <= 0 || scene.occluded(Ray(x, s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) return Color(0, 0, 0);
 	return Color(1, 1, 1);
@@ -112,9 +113,33 @@ static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
 	Vec3 wo = -ray.direction;
 
 	Color L(0.0);
-	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission;
+	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission; // m is light source
 	
 	Vec3 n = faceForward(rec.normal, ray.direction);
 	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng);
+	return L;
+}
+
+static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator) {
+	Color L(0.0);
+	Color beta(1.0);
+	HitRecord rec;
+	Ray r = ray;
+
+	for (int bounce = 0; ; ++bounce) {
+		if (!scene.intersect(r, kTMin, kTMax, rec))break;
+		const Material& m = scene.material(scene.materialID(rec));
+		Vec3 wo = -r.direction;
+
+		if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += beta * m.emission; // m is light source
+		if (bounce == integrator.maxDepth)break;
+
+		Vec3 n = faceForward(rec.normal, r.direction);
+		BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
+		if (s.pdfSolidAngle <= 0)break;
+		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle);
+		if (isBlack(beta))break;
+		r = Ray(rec.hitPoint, s.wi);
+	}
 	return L;
 }

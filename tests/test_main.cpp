@@ -34,6 +34,7 @@
 #include"sampling/sampling.h"
 #include"render/bsdf.h"
 #include"render/integrator.h"
+#include"math/frame.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -2556,6 +2557,9 @@ static void testEstimateDirectLight() {
 
 // radiance(Direct): 광원 앞면을 보면 L_e 그대로, 뒷면이면 0, 빗나가면 0, 바닥은 NEE 와 같은 평균
 static void testRadianceDirect() {
+    IntegratorSettings direct;
+    direct.mode = RenderMode::Direct;
+
     Scene scene = makeLightTestScene();
     Material lightA, lightB, floor;
     lightA.emission = Color(1, 2, 3);
@@ -2570,18 +2574,18 @@ static void testRadianceDirect() {
 
     // 아래에서 lightA 를 올려다봄 (앞면): 광원 위의 NEE 는 같은 평면이라 0 → 정확히 L_e
     for (int i = 0; i < 100; ++i) {
-        Color L = radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, 1, 0)), rng, RenderMode::Direct);
+        Color L = radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, 1, 0)), rng, direct);
         assert(approx(L, lightA.emission));
     }
 
     // 위에서 lightA 를 내려다봄 (뒷면): 방출 없음, NEE 도 0
     for (int i = 0; i < 100; ++i) {
-        Color L = radiance(scene, Ray(Point3(0.5, 3.0, 0.5), Vec3(0, -1, 0)), rng, RenderMode::Direct);
+        Color L = radiance(scene, Ray(Point3(0.5, 3.0, 0.5), Vec3(0, -1, 0)), rng, direct);
         assert(isBlack(L));
     }
 
     // 아무것도 없는 방향 → 0
-    assert(isBlack(radiance(scene, Ray(Point3(0, 1, 0), Vec3(1, 0, 0)), rng, RenderMode::Direct)));
+    assert(isBlack(radiance(scene, Ray(Point3(0, 1, 0), Vec3(1, 0, 0)), rng, direct)));
 
     // 바닥을 비스듬히 봄: 평균이 정확한 직접 조명과 같음 (방출 없음)
     {
@@ -2590,7 +2594,7 @@ static void testRadianceDirect() {
         Ray ray(eye, normalize(x - eye));
         constexpr int kN = 400000;
         Color sum(0.0);
-        for (int i = 0; i < kN; ++i) sum += radiance(scene, ray, rng, RenderMode::Direct);
+        for (int i = 0; i < kN; ++i) sum += radiance(scene, ray, rng, direct);
         Color mean = sum / kN;
 
         const Vec3 n(0, 1, 0);
@@ -2626,7 +2630,7 @@ static void testRadianceDirect() {
 
         constexpr int kN = 200000;
         Color sum(0.0);
-        for (int i = 0; i < kN; ++i) sum += radiance(flippedScene, ray, rng, RenderMode::Direct);
+        for (int i = 0; i < kN; ++i) sum += radiance(flippedScene, ray, rng, direct);
         Color mean = sum / kN;
 
         const Vec3 n(0, 1, 0);
@@ -2639,6 +2643,294 @@ static void testRadianceDirect() {
     std::cout << "[pass] radiance (Direct)\n";
 }
 
+// ---------------------------------------------------------------------------
+// Frame / cosine hemisphere / BSDF sampling
+// ---------------------------------------------------------------------------
+
+// 테스트용 무작위 단위 벡터 (구 균등)
+static Vec3 randomUnitVector(PCG32& rng) {
+    const double z = 1.0 - 2.0 * rng.nextDouble();
+    const double r = std::sqrt(std::max(0.0, 1.0 - z * z));
+    const double phi = 2.0 * kPi * rng.nextDouble();
+    return Vec3(r * std::cos(phi), r * std::sin(phi), z);
+}
+
+// 축 방향 / 거의 -z / 무작위 법선: 단위 길이, 서로 직교, 오른손 좌표계 (t × b = n), 왕복 변환
+static void testFrame() {
+    std::vector<Vec3> normals = {
+        Vec3(0, 0, 1), Vec3(0, 0, -1), Vec3(1, 0, 0), Vec3(-1, 0, 0), Vec3(0, 1, 0), Vec3(0, -1, 0),
+        normalize(Vec3(1e-9, 1e-9, -1.0)),                      // -z 바로 근처 (특이점 근처)
+        normalize(Vec3(1e-9, -2e-9, 1.0)),
+    };
+    PCG32 rng(81, 0);
+    for (int i = 0; i < 2000; ++i) normals.push_back(randomUnitVector(rng));
+
+    for (const Vec3& n : normals) {
+        Frame f = Frame::fromNormal(n);
+        assert(approx(f.n, n));
+        assert(approx(length(f.t), 1.0, 1e-12) && approx(length(f.b), 1.0, 1e-12));
+        assert(std::fabs(dot(f.t, f.b)) < 1e-12);
+        assert(std::fabs(dot(f.t, f.n)) < 1e-12);
+        assert(std::fabs(dot(f.b, f.n)) < 1e-12);
+        assert(approx(cross(f.t, f.b), f.n, 1e-12));              // 오른손 좌표계
+
+        // 지역 z 축 = n, 왕복 변환 = 원래 벡터
+        assert(approx(f.toWorld(Vec3(0, 0, 1)), n, 1e-12));
+        Vec3 v(0.3, -0.7, 0.2);
+        assert(approx(f.toLocal(f.toWorld(v)), v, 1e-12));
+        assert(approx(f.toWorld(f.toLocal(v)), v, 1e-12));
+        assert(approx(f.toLocal(n), Vec3(0, 0, 1), 1e-12));
+    }
+
+    std::cout << "[pass] Frame\n";
+}
+
+// 끝값 / 단위 길이·위쪽 반구 / cos²θ 균등 (카이제곱) / φ 균등 / E[cosθ] = 2/3 / pdf 적분 = 1
+static void testSampleCosineHemisphere() {
+    // 끝값: u1 = 0 → 정확히 법선 방향
+    assert(approx(sampleCosineHemisphere(0.0, 0.0), Vec3(0, 0, 1)));
+    assert(approx(sampleCosineHemisphere(0.0, 0.7), Vec3(0, 0, 1)));
+
+    // pdf 값
+    assert(approx(pdfCosineHemisphere(1.0), 1.0 / kPi));
+    assert(approx(pdfCosineHemisphere(0.5), 0.5 / kPi));
+    assert(pdfCosineHemisphere(0.0) == 0.0);
+    assert(pdfCosineHemisphere(-0.3) == 0.0);
+
+    constexpr int kN = 200000;
+    constexpr int kBins = 20;
+    PCG32 rng(82, 0);
+    std::vector<int> cos2Counts(kBins, 0), phiCounts(kBins, 0);
+    double sumCos = 0.0, sumX = 0.0, sumY = 0.0;
+    for (int i = 0; i < kN; ++i) {
+        Vec3 w = sampleCosineHemisphere(rng.nextDouble(), rng.nextDouble());
+        assert(approx(length(w), 1.0, 1e-12));
+        assert(w.z >= 0.0);
+        sumCos += w.z;
+        sumX += w.x;
+        sumY += w.y;
+
+        // cos²θ = 1 − u1 → [0, 1) 균등이어야 함
+        int c = std::min(kBins - 1, static_cast<int>(w.z * w.z * kBins));
+        ++cos2Counts[c];
+        // φ → [0, 2π) 균등이어야 함
+        double phi = std::atan2(w.y, w.x);
+        if (phi < 0) phi += 2.0 * kPi;
+        int p = std::min(kBins - 1, static_cast<int>(phi / (2.0 * kPi) * kBins));
+        ++phiCounts[p];
+    }
+
+    auto chi2 = [&](const std::vector<int>& counts) {
+        double expected = static_cast<double>(kN) / kBins, sum = 0.0;
+        for (int c : counts) sum += (c - expected) * (c - expected) / expected;
+        return sum;
+        };
+    double chiCos = chi2(cos2Counts), chiPhi = chi2(phiCounts);
+    std::cout << "  cosine hemisphere chi-square (20 bins, dof 19): cos^2 " << chiCos << ", phi " << chiPhi << "\n";
+    assert(chiCos < 45.0);                                       // dof 19 → 0.1% 기준 ≈ 43.8
+    assert(chiPhi < 45.0);
+
+    // E[cosθ] = ∫ cosθ · (cosθ / π) dω = 2/3, E[x] = E[y] = 0
+    assert(std::fabs(sumCos / kN - 2.0 / 3.0) < 0.003);
+    assert(std::fabs(sumX / kN) < 0.005 && std::fabs(sumY / kN) < 0.005);
+
+    // pdf 적분 = 1: 구 균등 방향으로 ∫ pdf dω 추정 (아래쪽 반구는 pdf 0)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < kN; ++i) {
+            Vec3 w = randomUnitVector(rng);
+            sum += pdfCosineHemisphere(w.z) * 4.0 * kPi;
+        }
+        assert(std::fabs(sum / kN - 1.0) < 0.01);
+    }
+
+    std::cout << "[pass] Cosine hemisphere sampling\n";
+}
+
+// 무효 (wo 가 뒤쪽) / 샘플마다: 단위·n 쪽 반구, pdf = cos/π = pdfBSDF, f = albedo/π, 가중치 = albedo /
+// 월드 방향 평균 = (2/3)·n (Frame 변환 방향 확인) / pdfBSDF 의 반쪽 검사
+static void testSampleBSDF() {
+    Material m;
+    m.albedo = Color(0.3, 0.6, 0.9);
+    PCG32 rng(83, 0);
+
+    for (int trial = 0; trial < 20; ++trial) {
+        const Vec3 n = randomUnitVector(rng);
+        // n 쪽 반구의 무작위 wo
+        Vec3 wo = randomUnitVector(rng);
+        if (dot(wo, n) < 0) wo = -wo;
+        if (dot(wo, n) < 1e-3) continue;
+
+        // wo 가 뒤쪽이면 무효
+        {
+            BSDFSample bad = sampleBSDF(m, n, -wo, rng.nextDouble(), rng.nextDouble());
+            assert(bad.pdfSolidAngle == 0.0);
+            assert(pdfBSDF(m, n, -wo, n) == 0.0);
+        }
+
+        constexpr int kN = 20000;
+        Vec3 meanDir(0.0);
+        int valid = 0;
+        for (int i = 0; i < kN; ++i) {
+            BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
+            if (s.pdfSolidAngle <= 0.0) continue;                // 정확히 지평선인 경우만 (사실상 없음)
+            ++valid;
+
+            const double cosTheta = dot(n, s.wi);
+            assert(approx(length(s.wi), 1.0, 1e-12));
+            assert(cosTheta > 0.0);
+            assert(approx(s.pdfSolidAngle, cosTheta / kPi, 1e-12));
+            assert(approx(pdfBSDF(m, n, wo, s.wi), s.pdfSolidAngle, 1e-12));
+            assert(approx(s.f, m.albedo / kPi, 1e-12));
+
+            // 경로 가중치 f · cosθ / pdf = albedo (Lambertian + 코사인 가중 샘플링)
+            Color weight = s.f * (cosTheta / s.pdfSolidAngle);
+            assert(approx(weight, m.albedo, 1e-9));
+
+            meanDir += s.wi;
+        }
+        assert(valid > kN * 0.99);
+        meanDir /= valid;
+        // 지역 좌표 평균 (0, 0, 2/3) → 월드에서 (2/3)·n
+        assert(approx(meanDir, n * (2.0 / 3.0), 0.02));
+
+        // pdfBSDF: 아래쪽 wi → 0
+        assert(pdfBSDF(m, n, wo, -n) == 0.0);
+        assert(approx(pdfBSDF(m, n, wo, n), 1.0 / kPi, 1e-12));
+    }
+
+    std::cout << "[pass] BSDF sampling\n";
+}
+
+
+// ---------------------------------------------------------------------------
+// Path tracing (BSDF sampling only)
+// ---------------------------------------------------------------------------
+
+// 안쪽을 향하는 법선을 가진 정육면체 [-1, 1]³ (모든 면이 재질 "wall")
+static const char* kFurnaceObj =
+"v -1 -1 -1\nv  1 -1 -1\nv  1  1 -1\nv -1  1 -1\n"
+"v -1 -1  1\nv  1 -1  1\nv  1  1  1\nv -1  1  1\n"
+"usemtl wall\n"
+"f 8 7 6 5\n"      // z = +1 면, 법선 -z (안쪽)
+"f 3 4 1 2\n"      // z = -1 면, 법선 +z
+"f 7 3 2 6\n"      // x = +1 면, 법선 -x
+"f 4 8 5 1\n"      // x = -1 면, 법선 +x
+"f 4 3 7 8\n"      // y = +1 면, 법선 -y
+"f 5 6 2 1\n";     // y = -1 면, 법선 +y
+
+static Scene makeFurnaceScene(const Color& albedo, const Color& emission) {
+    ObjMesh mesh;
+    assert(loadObjString(kFurnaceObj, mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    Material wall;
+    wall.albedo = albedo;
+    wall.emission = emission;
+    assert(scene.setMaterial("wall", wall));
+    scene.buildLights();
+    return scene;
+}
+
+static Color meanRadiance(const Scene& scene, const Ray& ray, const IntegratorSettings& integrator,
+    int count, uint64_t seed) {
+    PCG32 rng(seed, 0);
+    Color sum(0.0);
+    for (int i = 0; i < count; ++i) sum += radiance(scene, ray, rng, integrator);
+    return sum / count;
+}
+
+// 퍼니스 (정확한 값) / maxDepth 0 / 광원 뒷면 / 직접 조명 정답과 비교 / Direct 모드와 비교
+static void testPathBSDF() {
+    IntegratorSettings path;
+    path.mode = RenderMode::PathBSDF;
+
+    // 퍼니스: 안쪽 어디서 어느 방향을 봐도 L = L_e · Σ_{k=0..D} a^k  (샘플마다 정확히)
+    {
+        const Color albedo(0.5, 0.7, 0.9);
+        const Color emission(1.0, 2.0, 0.5);
+        Scene furnace = makeFurnaceScene(albedo, emission);
+
+        // 주의: 모서리 바로 옆(< kTMin)에서 튕기면 옆 면 교차가 kTMin 에 걸려 무시되고 레이가 상자 밖으로
+        // 새어 나감 → 에너지 손실 (자기 교차 epsilon 의 부작용, shadow acne offset TODO 와 같은 문제).
+        // 그래서 "모든 레이가 정확" 대신: 에너지는 절대 늘지 않고, 거의 모든 레이(99% 이상)는 정확.
+        PCG32 rng(91, 0);
+        int total = 0, exact = 0;
+        for (int depth = 0; depth <= 6; ++depth) {
+            path.maxDepth = depth;
+            Color expected(0.0), ak(1.0);
+            for (int k = 0; k <= depth; ++k) {
+                expected += emission * ak;
+                ak = ak * albedo;
+            }
+            for (int i = 0; i < 200; ++i) {
+                Point3 origin(rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8);
+                Vec3 d(rng.nextDouble() * 2 - 1, rng.nextDouble() * 2 - 1, rng.nextDouble() * 2 - 1);
+                if (lengthSquared(d) < 1e-6) continue;
+                Color L = radiance(furnace, Ray(origin, normalize(d)), rng, path);
+                for (int c = 0; c < 3; ++c) assert(L[c] <= expected[c] + 1e-9);   // 에너지 생성 금지
+                ++total;
+                if (approx(L, expected, 1e-9)) ++exact;
+            }
+        }
+        std::cout << "  furnace: exact " << exact << " / " << total << " rays (maxDepth 0..6)\n";
+        assert(exact >= total * 0.99);
+    }
+
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB, floor;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    floor.albedo = Color(0.5, 0.6, 0.7);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    assert(scene.setMaterial("floor", floor));
+    scene.buildLights();
+
+    // maxDepth 0: 광원 앞면을 보면 L_e, 바닥을 보면 0, 광원 뒷면은 0
+    {
+        path.maxDepth = 0;
+        PCG32 rng(92, 0);
+        assert(approx(radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, 1, 0)), rng, path), lightA.emission));
+        assert(isBlack(radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, -1, 0)), rng, path)));
+        assert(isBlack(radiance(scene, Ray(Point3(0.5, 3.0, 0.5), Vec3(0, -1, 0)), rng, path)));
+    }
+
+    // maxDepth 1 (바닥을 봄): 평균 = 정확한 직접 조명 = (albedo/π) · Σ L_e · 코사인 가중 입체각
+    // 그리고 같은 레이의 Direct (NEE) 평균과도 같아야 함 — 같은 적분의 다른 추정
+    {
+        const Point3 x(0.5, 0.0, 0.5);
+        const Point3 eye(1.0, 0.8, 0.8);
+        const Ray ray(eye, normalize(x - eye));
+        const Vec3 n(0, 1, 0);
+        double psaA = quadProjectedSolidAngle(Point3(0, 2, 0), Point3(1, 2, 0), Point3(1, 2, 1), Point3(0, 2, 1), x, n);
+        double psaB = quadProjectedSolidAngle(Point3(-3, 2, 0), Point3(-1, 2, 0), Point3(-1, 2, 1), Point3(-3, 2, 1), x, n);
+        Color exact = (floor.albedo / kPi) * (lightA.emission * psaA + lightB.emission * psaB);
+
+        path.maxDepth = 1;
+        Color byPath = meanRadiance(scene, ray, path, 1000000, 93);
+
+        IntegratorSettings direct;
+        direct.mode = RenderMode::Direct;
+        Color byDirect = meanRadiance(scene, ray, direct, 200000, 94);
+
+        std::cout << "  maxDepth 1: path (" << byPath.x << ", " << byPath.y << ", " << byPath.z
+            << "), direct (" << byDirect.x << ", " << byDirect.y << ", " << byDirect.z
+            << "), exact (" << exact.x << ", " << exact.y << ", " << exact.z << ")\n";
+        for (int c = 0; c < 3; ++c) {
+            assert(std::fabs(byPath[c] - exact[c]) / exact[c] < 0.02);    // BSDF 샘플링은 노이즈가 커서 2%
+            assert(std::fabs(byDirect[c] - exact[c]) / exact[c] < 0.01);
+        }
+
+        // maxDepth 를 늘리면 간접 조명이 더해짐 (광원 표면 albedo 0.8 이 바닥의 빛을 다시 반사)
+        // → 평균이 줄어들면 안 됨
+        path.maxDepth = 3;
+        Color deeper = meanRadiance(scene, ray, path, 300000, 95);
+        for (int c = 0; c < 3; ++c) assert(deeper[c] >= byPath[c] * 0.98);
+    }
+
+    std::cout << "[pass] Path tracing (BSDF sampling)\n";
+}
 
 // ---------------------------------------------------------------------------
 // main
@@ -2667,6 +2959,10 @@ int main() {
     testEvalBSDF();
     testEstimateDirectLight();
     testRadianceDirect();
+    testFrame();
+    testSampleCosineHemisphere();
+    testSampleBSDF();
+    testPathBSDF();
 
     std::cout << "All unit tests passed.\n";
 
