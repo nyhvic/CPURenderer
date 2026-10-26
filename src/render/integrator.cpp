@@ -11,6 +11,7 @@ static Color radianceMaterialID(const Scene& scene, const Ray& ray);
 static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng);
 static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng);
 static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator);
+static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator);
 
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
@@ -30,6 +31,8 @@ Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorS
 		return radianceDirect(scene, ray, rng);
 	case RenderMode::PathBSDF:
 		return radiancePathBSDF(scene, ray, rng, integrator);
+	case RenderMode::Path:
+		return radiancePath(scene, ray, rng, integrator);
 	}
 	return Color(0, 0, 0);
 }
@@ -88,8 +91,8 @@ static Color materialColor(int id) {
 	return kPalette[id % kPaletteSize];
 }
 
-Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, const Vec3& wo, const Material& material, PCG32& rng) {
-	// at x, f(wo,wi) * L_e * V * \cos\theta_x / pdf_w = \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
+Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, const Vec3& wo, const Material& material, PCG32& rng, bool useMIS) {
+	// at x, f(wo,wi) * L_e * V * \cos\theta_x / pdf_w = \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_lifgt{w_{1}} } * w_light
 	// TODO : unify notation
 	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
 	if (s.pdfSolidAngle <= 0) return Color(0.0);
@@ -100,10 +103,12 @@ Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, co
 	Color f = evalBSDF(material, n, wo, s.wi); // f(wo,wi)
 	if (isBlack(f)) return Color(0.0);
 
+	double weight = useMIS ? powerHeuristic(s.pdfSolidAngle, pdfBSDF(material, n, wo, s.wi)) : 1.0; // w_light, MIS weight or 1.0(noMIS)
+
 	if(scene.occluded(Ray(x, s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) return Color(0.0); // V
 
 	// s.radiance = L_e
-	return f * s.radiance * (cosX / s.pdfSolidAngle); // element-wise
+	return f * s.radiance * (cosX * weight / s.pdfSolidAngle); // element-wise
 }
 
 static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
@@ -118,7 +123,7 @@ static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
 	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission; // m is light source, L_{e,1,0}
 	
 	Vec3 n = faceForward(rec.normal, ray.direction);
-	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng); // \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
+	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, false); // \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
 	return L;
 }
 
@@ -160,6 +165,68 @@ static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, co
 		if (s.pdfSolidAngle <= 0)break;
 		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
 		if (isBlack(beta))break;
+		r = Ray(rec.hitPoint, s.wi);
+	}
+	return L;
+}
+
+static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator) {
+	/*
+	L(p_1, w_0) \approx \sum_{i=0}^{D} \beta_i \left[ W_B(w_i) L_{e,i+1,i}
+						+ W_E(w_{i+1}) \frac{ f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} }{ p_E(w_{i+1}) } \right]
+	  &= L_{e,10} \\
+	  &+ W_B(w_1) \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_B(w_1) } + W_E(w_1) \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_E(w_1) } \\
+	  &+ W_B(w_2) \frac{ f_{s,210}^{\bot} f_{s,321}^{\bot} L_{e,32} }{ p_B(w_1) \, p_B(w_2) }
+	   + W_E(w_2) \frac{ f_{s,210}^{\bot} f_{s,321}^{\bot} L_{e,32} }{ p_B(w_1) \, p_E(w_2) } \\
+	  &+ \cdots
+
+	\beta_0 = 1, \beta_{i+1} = \beta_i \, f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
+	W_B(w_i) = \frac{ p_B(w_i)^2 }{ p_B(w_i)^2 + p_E(w_i)^2 }, W_E(w_i) = \frac{ p_E(w_i)^2 }{ p_B(w_i)^2 + p_E(w_i)^2 }   (power heuristic)
+	W_B(w_0) = 1 (camera ray, p_E = 0), E term only for i < D
+
+	p_0 = camera, p_{i+1} = first hit from p_i, D = maxDepth
+	w_i                    : p_i <- p_{i+1}   (= wo at p_{i+1})
+	L_{e,i+1,i}            : L_e(p_i <- p_{i+1}), front face of an emitter only
+	f_{s,i+2,i+1,i}^{\bot} : f_s(p_i <- p_{i+1} <- p_{i+2}) \cos\theta_{i+1}   (face-forwarded normal)
+	p_B(w_{i+1})           : solid angle pdf of sampling w_{i+1} at p_{i+1} by BSDF sampling
+	p_E(w_{i+1})           : solid angle pdf of sampling w_{i+1} at p_{i+1} by emitter sampling (pdfLight)
+	W_B, W_E               : MIS weight of BSDF / emitter sampling
+	B and E terms use different p_{i+2} (each technique samples its own direction)
+*/
+	Color L(0.0);
+	Color beta(1.0);
+	HitRecord rec;
+	Ray r = ray;
+	Point3 prevPoint(0.0);
+	double prevPDFBSDF = 1.0;
+	bool prevSpecular = true; // not use Specular material now, it can be used for i==0 flag now
+
+	for (int i = 0; ; ++i) {
+		// direct emission
+		if (!scene.intersect(r, kTMin, kTMax, rec))break;
+		const Material& m = scene.material(scene.materialID(rec)); // p_{i+1} 's material
+		Vec3 wo = -r.direction; // w_i : p_{i} <- p_{i+1}
+
+		if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) {
+			double pLight = prevSpecular ? 0.0 : scene.pdfLight(prevPoint, rec.hitPoint, rec.normal);
+			double wB = powerHeuristic(prevPDFBSDF, pLight); // W_B(w_i), p_B(w_i) = prevPDFBSDF, p_E(w_i) = pLight
+			L += beta * m.emission * wB; // \beta_i W_B(w_i) L_{e,i+1,i}
+		}
+
+		if (i == integrator.maxDepth)break;
+		Vec3 n = faceForward(rec.normal, r.direction); // p_{i+1}'s normal, same side as wo 
+
+		// emitter sampling
+		L += beta * estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, true); // \beta_i W_E(w_{i+1}) f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} / p_E(w_{i+1})
+
+		// BSDF sampling
+		BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
+		if (s.pdfSolidAngle <= 0)break;
+		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
+		if (isBlack(beta))break;
+		prevPoint = rec.hitPoint;
+		prevPDFBSDF = s.pdfSolidAngle;
+		prevSpecular = false;
 		r = Ray(rec.hitPoint, s.wi);
 	}
 	return L;

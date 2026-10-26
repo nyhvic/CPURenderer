@@ -103,7 +103,7 @@ int main() {
     settings.samplesPerPixel = 64;
     settings.seed = 42;
     settings.threadCount = 0;
-    settings.integrator.mode = RenderMode::PathBSDF;
+    settings.integrator.mode = RenderMode::Path;
     settings.integrator.maxDepth = 8;
 
     Scene scene;

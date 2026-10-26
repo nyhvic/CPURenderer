@@ -32,6 +32,8 @@ public:
 	// pdf for area
 	LightSample sampleLight(const Point3& x, double u0, double u1, double u2)const;
 	// returns LightSample using sampleLightPoint
+	double pdfLight(const Point3& x, const Point3& y, const Vec3& lightNormal) const;
+	// returns solid angle pdf sampleLight(x,...) would have produced for point y (for MIS)
 
 	bool setMaterial(const std::string& name, const Material& material);
 	const Material& material(int id)const;

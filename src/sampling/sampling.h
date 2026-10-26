@@ -29,3 +29,11 @@ inline Vec3 sampleCosineHemisphere(double u1, double u2) {
 inline double pdfCosineHemisphere(double cosTheta) {
 	return cosTheta > 0 ? cosTheta / kPi : 0;
 }
+
+inline double powerHeuristic(double pdfA, double pdfB) {
+	// return pdfA^2/((pdfA^2+pdfB^2)
+	double pdfA2 = pdfA * pdfA;
+	double pdfB2 = pdfB * pdfB;
+	if (pdfA2 + pdfB2 <= 0.0)return 0.0;
+	return pdfA2 / (pdfA2 + pdfB2);
+}

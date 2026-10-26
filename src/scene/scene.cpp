@@ -127,7 +127,7 @@ LightSample Scene::sampleLight(const Point3& x, double u0, double u1, double u2)
 	double dist = std::sqrt(dist2);
 	Vec3 wi = d / dist; // wi = normalize(p - x)
 
-	double cosLight = dot(n, -wi); // \cos\theta_x = n_p * (-wi)
+	double cosLight = dot(n, -wi); // \cos\theta_p = n_p * (-wi)
 	if (cosLight <= 0.0)return s; // x is behind the lightsource
 
 	s.point = p;
@@ -135,8 +135,20 @@ LightSample Scene::sampleLight(const Point3& x, double u0, double u1, double u2)
 	s.radiance = l.radiance; // L_e(p)
 	s.wi = wi;
 	s.distance = dist;
-	s.pdfSolidAngle = pdfArea * dist2 / cosLight; //pdf_w = pdf_A * | p - x | ^ 2 / \cos\theta_p
+	s.pdfSolidAngle = pdfLight(x, p, n);  // pdfArea * dist2 / cosLight; //pdf_w = pdf_A * | p - x | ^ 2 / \cos\theta_p, unified to pdfLight for consistency
 	return s;
+}
+
+double Scene::pdfLight(const Point3& x, const Point3& y, const Vec3& lightNormal)const {
+	if (lightCount() == 0)return 0.0;
+
+	Vec3 d = y - x;
+	double dist2 = lengthSquared(d);
+	if (dist2 <= 0.0)return 0.0;
+	double cosY = dot(lightNormal, -normalize(d));
+	if (cosY <= 0.0)return 0.0;
+
+	return dist2 / (cosY * lightArea());
 }
 
 bool Scene::occluded(const Ray& ray, double tMin, double tMax)const {

@@ -2477,7 +2477,7 @@ static void checkDirectMean(const Scene& scene, const Point3& x, const Vec3& n, 
     constexpr int kN = 400000;
     PCG32 rng(seed, 0);
     Color sum(0.0);
-    for (int i = 0; i < kN; ++i) sum += estimateDirectLight(scene, x, n, wo, m, rng);
+    for (int i = 0; i < kN; ++i) sum += estimateDirectLight(scene, x, n, wo, m, rng, false);
     Color mean = sum / kN;
     std::cout << "  " << label << ": NEE (" << mean.x << ", " << mean.y << ", " << mean.z
         << "), exact (" << expected.x << ", " << expected.y << ", " << expected.z << ")\n";
@@ -2519,7 +2519,7 @@ static void testEstimateDirectLight() {
     {
         PCG32 rng(50, 0);
         for (int i = 0; i < 1000; ++i) {
-            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), n, -wo, floor, rng)));
+            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), n, -wo, floor, rng, false)));
         }
     }
 
@@ -2527,7 +2527,7 @@ static void testEstimateDirectLight() {
     {
         PCG32 rng(51, 0);
         for (int i = 0; i < 1000; ++i) {
-            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), Vec3(0, -1, 0), Vec3(0, -1, 0), floor, rng)));
+            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), Vec3(0, -1, 0), Vec3(0, -1, 0), floor, rng, false)));
         }
     }
 
@@ -2932,6 +2932,264 @@ static void testPathBSDF() {
     std::cout << "[pass] Path tracing (BSDF sampling)\n";
 }
 
+
+// ---------------------------------------------------------------------------
+// pdfLight
+// ---------------------------------------------------------------------------
+
+static Scene makeLitLightTestScene() {
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    scene.buildLights();
+    return scene;
+}
+
+// 광원 없음 / 뒷면·같은 평면·같은 점 / sampleLight 와 일치 / intersect 결과로 호출 / ∫ pdf dω = 1
+static void testPdfLight() {
+    // 광원 없는 씬 → 0
+    {
+        Scene dark = makeLightTestScene();
+        dark.buildLights();
+        assert(dark.lightCount() == 0);
+        assert(dark.pdfLight(Point3(0.5, 0, 0.5), Point3(0.5, 2, 0.5), Vec3(0, -1, 0)) == 0.0);
+    }
+
+    Scene scene = makeLitLightTestScene();
+    assert(scene.lightCount() > 0);
+    assert(approx(scene.lightArea(), 3.0, 1e-12));                  // lightA 1×1 + lightB 2×1
+    const Vec3 down(0, -1, 0);                                       // 두 광원 모두 아래(-y)를 향함
+
+    // 무효인 경우 → 0
+    {
+        const Point3 y(0.5, 2.0, 0.5);
+        assert(scene.pdfLight(Point3(0.5, 3.0, 0.5), y, down) == 0.0);   // 광원 뒷면 (위쪽)
+        assert(scene.pdfLight(Point3(5.0, 2.0, 0.5), y, down) == 0.0);   // 같은 평면 (cos = 0)
+        assert(scene.pdfLight(y, y, down) == 0.0);                       // 같은 점 (NaN 이면 안 됨)
+    }
+
+    // 값: 바로 아래 거리 2 → d² / (cos · A) = 4 / (1 · 3)
+    assert(approx(scene.pdfLight(Point3(0.5, 0.0, 0.5), Point3(0.5, 2.0, 0.5), down), 4.0 / 3.0, 1e-12));
+
+    // sampleLight 와 일치 + 공식을 직접 다시 계산한 값 + intersect 로 얻은 점·법선으로 호출
+    {
+        PCG32 rng(101, 0);
+        int checked = 0, hitChecked = 0;
+        for (int i = 0; i < 20000; ++i) {
+            const Point3 x(rng.nextDouble() * 6 - 4, rng.nextDouble() * 1.9, rng.nextDouble() * 3 - 1);
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            if (s.pdfSolidAngle <= 0.0) continue;
+            ++checked;
+
+            assert(scene.pdfLight(x, s.point, s.normal) == s.pdfSolidAngle);
+
+            const Vec3 d = s.point - x;
+            const double cosY = dot(s.normal, -normalize(d));
+            assert(approx(s.pdfSolidAngle, lengthSquared(d) / (cosY * 3.0), 1e-9 * s.pdfSolidAngle));
+
+            // BSDF 레이가 이 방향으로 나가서 광원에 맞은 경우 (Day 17 MIS 에서 호출하는 방식)
+            HitRecord rec;
+            if (!scene.intersect(Ray(x, s.wi), 1e-4, std::numeric_limits<double>::infinity(), rec)) continue;
+            if (std::fabs(rec.t - s.distance) > 1e-6) continue;          // 다른 광원·바닥에 먼저 맞음
+            ++hitChecked;
+            assert(approx(rec.normal, s.normal, 1e-9));                   // 기하 법선 = 감기 방향 법선
+            assert(dot(rec.normal, -s.wi) > 0.0);                         // 앞면
+            const double pdfHit = scene.pdfLight(x, rec.hitPoint, rec.normal);
+            assert(std::fabs(pdfHit - s.pdfSolidAngle) <= 1e-6 * s.pdfSolidAngle);
+        }
+        assert(checked > 1000 && hitChecked > 1000);
+    }
+
+    // ∫ pdfLight dω = 1: 두 광원이 전부 보이는 점에서 구 균등 방향 ω 로 E[pdfLight · 4π] 추정
+    // 광원 앞면에 맞으면 pdfLight, 그 외(바닥·빗나감·뒷면)는 0
+    {
+        const Point3 x(-0.5, 0.5, 0.5);
+        constexpr int kN = 2000000;
+        PCG32 rng(102, 0);
+        double sum = 0.0;
+        for (int i = 0; i < kN; ++i) {
+            const Vec3 w = randomUnitVector(rng);
+            HitRecord rec;
+            if (!scene.intersect(Ray(x, w), 1e-4, std::numeric_limits<double>::infinity(), rec)) continue;
+            if (isBlack(scene.material(scene.materialID(rec)).emission)) continue;
+            sum += scene.pdfLight(x, rec.hitPoint, rec.normal) * 4.0 * kPi;
+        }
+        const double integral = sum / kN;
+        std::cout << "  integral of pdfLight over sphere: " << integral << " (expected 1)\n";
+        assert(std::fabs(integral - 1.0) < 0.02);
+    }
+
+    std::cout << "[pass] pdfLight\n";
+}
+
+
+// ---------------------------------------------------------------------------
+// power heuristic
+// ---------------------------------------------------------------------------
+
+// 값 / 끝값 / 둘 다 0 / 합 = 1 / 단조성
+static void testPowerHeuristic() {
+    assert(approx(powerHeuristic(1.0, 1.0), 0.5));
+    assert(approx(powerHeuristic(3.0, 1.0), 0.9));                   // 9 / (9 + 1)
+    assert(approx(powerHeuristic(1.0, 3.0), 0.1));
+    assert(powerHeuristic(2.0, 0.0) == 1.0);                         // 다른 기법이 못 뽑는 방향 → 전부
+    assert(powerHeuristic(0.0, 2.0) == 0.0);
+    assert(powerHeuristic(0.0, 0.0) == 0.0);                         // 0/0 → NaN 이면 안 됨
+
+    // 큰 값에서도 NaN·Inf 없이 (pdfLight 는 광원 바로 옆에서 d² / cos 로 매우 커질 수 있음)
+    {
+        const double w = powerHeuristic(1e150, 1e150);
+        assert(std::isfinite(w) && approx(w, 0.5, 1e-12));
+    }
+
+    // 합 = 1, 0 ≤ w ≤ 1, pdfA 가 커지면 w 도 커짐
+    PCG32 rng(103, 0);
+    for (int i = 0; i < 10000; ++i) {
+        const double a = rng.nextDouble() * 100.0 + 1e-6;
+        const double b = rng.nextDouble() * 100.0 + 1e-6;
+        const double wa = powerHeuristic(a, b), wb = powerHeuristic(b, a);
+        assert(wa >= 0.0 && wa <= 1.0);
+        assert(approx(wa + wb, 1.0, 1e-12));
+        assert(powerHeuristic(a * 2.0, b) >= wa);
+    }
+
+    std::cout << "[pass] power heuristic\n";
+}
+
+
+// ---------------------------------------------------------------------------
+// Path tracing (NEE + BSDF MIS)
+// ---------------------------------------------------------------------------
+
+struct RadianceStats {
+    Color mean;
+    double variance;          // 세 채널 합의 표본 분산 (노이즈 크기 비교용)
+};
+
+static RadianceStats radianceStats(const Scene& scene, const Ray& ray, const IntegratorSettings& integrator,
+    int count, uint64_t seed) {
+    PCG32 rng(seed, 0);
+    Color sum(0.0);
+    double sumY = 0.0, sumY2 = 0.0;
+    for (int i = 0; i < count; ++i) {
+        Color L = radiance(scene, ray, rng, integrator);
+        sum += L;
+        double y = L.x + L.y + L.z;
+        sumY += y;
+        sumY2 += y * y;
+    }
+    RadianceStats st;
+    st.mean = sum / count;
+    double meanY = sumY / count;
+    st.variance = sumY2 / count - meanY * meanY;
+    return st;
+}
+
+static void assertRelClose(const Color& a, const Color& b, double tol) {
+    for (int c = 0; c < 3; ++c) assert(std::fabs(a[c] - b[c]) <= tol * std::fabs(b[c]));
+}
+
+// maxDepth 0 / NEE(MIS) 단독 / 직접 조명 정답·분산 / 퍼니스 평균 / 깊은 경로 = PathBSDF
+static void testPathMIS() {
+    IntegratorSettings path, pathBSDF;
+    path.mode = RenderMode::Path;
+    pathBSDF.mode = RenderMode::PathBSDF;
+
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB, floor;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    floor.albedo = Color(0.5, 0.6, 0.7);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    assert(scene.setMaterial("floor", floor));
+    scene.buildLights();
+
+    // maxDepth 0: 광원 앞면 = L_e (가중치 1 — prevPDFBSDF 초기값이 0 이면 여기서 0 이 나옴), 바닥·뒷면 = 0
+    {
+        path.maxDepth = 0;
+        PCG32 rng(111, 0);
+        for (int i = 0; i < 100; ++i) {
+            assert(approx(radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, 1, 0)), rng, path), lightA.emission));
+            assert(isBlack(radiance(scene, Ray(Point3(0.5, 1.0, 0.5), Vec3(0, -1, 0)), rng, path)));
+            assert(isBlack(radiance(scene, Ray(Point3(0.5, 3.0, 0.5), Vec3(0, -1, 0)), rng, path)));
+        }
+    }
+
+    const Point3 x(0.5, 0.0, 0.5);
+    const Point3 eye(1.0, 0.8, 0.8);
+    const Ray ray(eye, normalize(x - eye));
+    const Vec3 n(0, 1, 0);
+    const Vec3 wo = normalize(eye - x);
+    double psaA = quadProjectedSolidAngle(Point3(0, 2, 0), Point3(1, 2, 0), Point3(1, 2, 1), Point3(0, 2, 1), x, n);
+    double psaB = quadProjectedSolidAngle(Point3(-3, 2, 0), Point3(-1, 2, 0), Point3(-1, 2, 1), Point3(-3, 2, 1), x, n);
+    const Color exact = (floor.albedo / kPi) * (lightA.emission * psaA + lightB.emission * psaB);
+
+    // NEE(MIS) 단독: 가중치 < 1 이라 직접 조명보다 작음 (나머지는 BSDF 로 맞은 발광이 채움)
+    {
+        constexpr int kN = 200000;
+        PCG32 rng(112, 0);
+        Color sumMIS(0.0);
+        for (int i = 0; i < kN; ++i) sumMIS += estimateDirectLight(scene, x, n, wo, floor, rng, true);
+        Color neeMIS = sumMIS / kN;
+        for (int c = 0; c < 3; ++c) {
+            assert(neeMIS[c] > 0.5 * exact[c]);                        // 작은 광원 + 확산면 → NEE 가 대부분
+            assert(neeMIS[c] < 0.995 * exact[c]);                      // 그래도 전부는 아님
+        }
+        std::cout << "  NEE (MIS weight) alone: " << neeMIS.x / exact.x * 100.0 << "% of direct (red)\n";
+    }
+
+    // maxDepth 1: 평균 = 정확한 직접 조명, 분산은 PathBSDF 보다 훨씬 작음
+    {
+        path.maxDepth = 1;
+        pathBSDF.maxDepth = 1;
+        RadianceStats mis = radianceStats(scene, ray, path, 200000, 113);
+        RadianceStats bsdf = radianceStats(scene, ray, pathBSDF, 200000, 114);
+        std::cout << "  maxDepth 1: MIS (" << mis.mean.x << ", " << mis.mean.y << ", " << mis.mean.z
+            << "), exact (" << exact.x << ", " << exact.y << ", " << exact.z << ")\n";
+        std::cout << "  variance: PathBSDF " << bsdf.variance << ", MIS " << mis.variance
+            << " (" << bsdf.variance / mis.variance << "x lower)\n";
+        assertRelClose(mis.mean, exact, 0.01);
+        assert(mis.variance * 5.0 < bsdf.variance);
+    }
+
+    // 퍼니스: 평균 = L_e · Σ_{k=0..D} a^k (NEE 가 섞여서 레이마다 정확하지는 않음)
+    {
+        const Color albedo(0.5, 0.7, 0.9);
+        const Color emission(1.0, 2.0, 0.5);
+        Scene furnace = makeFurnaceScene(albedo, emission);
+        const Ray inside(Point3(0.1, 0.2, 0.3), normalize(Vec3(0.3, 0.5, -0.2)));
+        for (int depth = 0; depth <= 4; ++depth) {
+            path.maxDepth = depth;
+            Color expected(0.0), ak(1.0);
+            for (int k = 0; k <= depth; ++k) {
+                expected += emission * ak;
+                ak = ak * albedo;
+            }
+            RadianceStats st = radianceStats(furnace, inside, path, 100000, 115 + depth);
+            assertRelClose(st.mean, expected, 0.01);
+        }
+        std::cout << "  furnace: mean matches L_e * sum(a^k) for maxDepth 0..4\n";
+    }
+
+    // maxDepth 3: 간접 조명까지 PathBSDF 와 같은 평균 (광원 표면 albedo 기본값 0.8 → 바닥 ↔ 광원 사이 반사)
+    {
+        path.maxDepth = 3;
+        pathBSDF.maxDepth = 3;
+        RadianceStats mis = radianceStats(scene, ray, path, 300000, 121);
+        RadianceStats bsdf = radianceStats(scene, ray, pathBSDF, 2000000, 122);
+        std::cout << "  maxDepth 3: MIS (" << mis.mean.x << ", " << mis.mean.y << ", " << mis.mean.z
+            << "), PathBSDF (" << bsdf.mean.x << ", " << bsdf.mean.y << ", " << bsdf.mean.z << ")\n";
+        assertRelClose(mis.mean, bsdf.mean, 0.02);
+        for (int c = 0; c < 3; ++c) assert(mis.mean[c] > exact[c]);  // 간접 조명이 더해짐
+    }
+
+    std::cout << "[pass] Path tracing (NEE + BSDF MIS)\n";
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -2963,6 +3221,9 @@ int main() {
     testSampleCosineHemisphere();
     testSampleBSDF();
     testPathBSDF();
+    testPdfLight();
+    testPowerHeuristic();
+    testPathMIS();
 
     std::cout << "All unit tests passed.\n";
 
