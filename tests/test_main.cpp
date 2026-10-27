@@ -3190,6 +3190,91 @@ static void testPathMIS() {
     std::cout << "[pass] Path tracing (NEE + BSDF MIS)\n";
 }
 
+
+// ---------------------------------------------------------------------------
+// Russian roulette
+// ---------------------------------------------------------------------------
+
+// RR 꺼짐 = 비트 단위 동일 / RR 동작 확인 / 퍼니스 평균 / Path 평균과 같음
+static void testRussianRoulette() {
+    Scene scene = makeLightTestScene();
+    Material lightA, lightB, floor;
+    lightA.emission = Color(1, 2, 3);
+    lightB.emission = Color(4, 5, 6);
+    floor.albedo = Color(0.5, 0.6, 0.7);
+    assert(scene.setMaterial("lightA", lightA));
+    assert(scene.setMaterial("lightB", lightB));
+    assert(scene.setMaterial("floor", floor));
+    scene.buildLights();
+
+    const Point3 x(0.5, 0.0, 0.5);
+    const Point3 eye(1.0, 0.8, 0.8);
+    const Ray ray(eye, normalize(x - eye));
+
+    IntegratorSettings noRR, rr;
+    noRR.mode = rr.mode = RenderMode::Path;
+    noRR.maxDepth = rr.maxDepth = 6;
+    noRR.rrDepth = noRR.maxDepth + 1;             // RR 꺼짐 (판정 조건이 한 번도 참이 안 됨)
+
+    // RR 꺼짐: rrDepth = maxDepth + 1 과 1000 은 같은 난수 수열 → 샘플마다 완전히 같은 값
+    {
+        IntegratorSettings farRR = noRR;
+        farRR.rrDepth = 1000;
+        PCG32 rngA(131, 0), rngB(131, 0);
+        for (int i = 0; i < 20000; ++i) {
+            Color a = radiance(scene, ray, rngA, noRR);
+            Color b = radiance(scene, ray, rngB, farRR);
+            assert(a.x == b.x && a.y == b.y && a.z == b.z);
+        }
+    }
+
+    // RR 동작: rrDepth = 1 이면 같은 seed 에서도 값이 달라지는 샘플이 생김
+    {
+        rr.rrDepth = 1;
+        PCG32 rngA(132, 0), rngB(132, 0);
+        int differ = 0;
+        for (int i = 0; i < 2000; ++i) {
+            Color a = radiance(scene, ray, rngA, noRR);
+            Color b = radiance(scene, ray, rngB, rr);
+            if (!(a.x == b.x && a.y == b.y && a.z == b.z)) ++differ;
+        }
+        assert(differ > 100);
+    }
+
+    // 퍼니스: RR 을 첫 반사부터 켜도 평균 = L_e · Σ a^k
+    {
+        const Color albedo(0.5, 0.7, 0.9);
+        const Color emission(1.0, 2.0, 0.5);
+        Scene furnace = makeFurnaceScene(albedo, emission);
+        const Ray inside(Point3(0.1, 0.2, 0.3), normalize(Vec3(0.3, 0.5, -0.2)));
+
+        IntegratorSettings furnaceRR;
+        furnaceRR.mode = RenderMode::Path;
+        furnaceRR.maxDepth = 5;
+        furnaceRR.rrDepth = 1;
+        Color expected(0.0), ak(1.0);
+        for (int k = 0; k <= furnaceRR.maxDepth; ++k) {
+            expected += emission * ak;
+            ak = ak * albedo;
+        }
+        RadianceStats st = radianceStats(furnace, inside, furnaceRR, 200000, 133);
+        std::cout << "  furnace with RR: (" << st.mean.x << ", " << st.mean.y << ", " << st.mean.z
+            << "), expected (" << expected.x << ", " << expected.y << ", " << expected.z << ")\n";
+        assertRelClose(st.mean, expected, 0.01);
+    }
+
+    // 간접 조명이 있는 씬: RR (rrDepth 1, 기본값 5 의 앞당긴 버전) 평균 = RR 없는 Path 평균
+    {
+        RadianceStats off = radianceStats(scene, ray, noRR, 300000, 134);
+        RadianceStats on = radianceStats(scene, ray, rr, 300000, 135);
+        std::cout << "  maxDepth 6: no RR (" << off.mean.x << ", " << off.mean.y << ", " << off.mean.z
+            << "), RR (" << on.mean.x << ", " << on.mean.y << ", " << on.mean.z << ")\n";
+        assertRelClose(on.mean, off.mean, 0.02);
+    }
+
+    std::cout << "[pass] Russian roulette\n";
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -3224,6 +3309,7 @@ int main() {
     testPdfLight();
     testPowerHeuristic();
     testPathMIS();
+    testRussianRoulette();
 
     std::cout << "All unit tests passed.\n";
 

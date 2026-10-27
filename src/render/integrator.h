@@ -8,6 +8,7 @@ enum class RenderMode { Normal, MaterialID, Visibility, Direct, PathBSDF, Path }
 struct IntegratorSettings {
 	RenderMode mode = RenderMode::Direct;
 	int maxDepth = 8; // max number of bounces, 0 - camera to light source onle, 1 - direct, 2~ indirect
+	int rrDepth = 5;
 };
 
 // Radiance carried along one camera ray (one Monte Carlo sample)

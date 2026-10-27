@@ -1,6 +1,7 @@
 #include"render/integrator.h"
 #include"render/bsdf.h"
 #include<limits>
+#include<algorithm>
 
 constexpr double kTMin = 1e-4;
 constexpr double kTMax = std::numeric_limits<double>::infinity();
@@ -224,6 +225,16 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 		if (s.pdfSolidAngle <= 0)break;
 		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
 		if (isBlack(beta))break;
+
+		// Russian roulette: continue to p_{i+2} with probability q, E[beta / q · 1{u < q}] = beta
+		// q = min(max(beta), 0.95), starts at vertex rrDepth + 1; rrDepth > maxDepth disables RR
+		if (i + 1 >= integrator.rrDepth) {
+			double q = std::min(maxComponent(beta), 0.95);
+			double u = rng.nextDouble();
+			if (u >= q)break;
+			beta /= q;
+		}
+
 		prevPoint = rec.hitPoint;
 		prevPDFBSDF = s.pdfSolidAngle;
 		prevSpecular = false;

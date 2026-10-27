@@ -105,6 +105,7 @@ int main() {
     settings.threadCount = 0;
     settings.integrator.mode = RenderMode::Path;
     settings.integrator.maxDepth = 8;
+    settings.integrator.rrDepth = 5;
 
     Scene scene;
     if(!loadCornellBox(scene))return 1;
