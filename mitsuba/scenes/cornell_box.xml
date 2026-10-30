@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Cornell box reference scene for CPURenderer (Mitsuba 3, variant scalar_rgb)
+
+    Same scene as src/main.cpp (loadCornellBox + camera constants):
+      - geometry  : assets/CornellBox-Original.obj, split per material by split_obj.py → ../meshes/
+      - materials : kCornellMaterials (MTL Kd → reflectance, Ke → area emitter radiance)
+      - camera    : kCameraFrom / kCameraAt / kCameraUp, kVFovDegrees (vertical), 800 x 450
+
+    Setting correspondence (ours → Mitsuba):
+      - maxDepth D              → max_depth = D + 1   (Mitsuba counts the camera segment)
+      - rrDepth                 → rr_depth            (RR does not change the expected value)
+      - pixel jitter, box       → rfilter box         (Mitsuba default is gaussian)
+      - vertical fov            → fov_axis = "y"      (Mitsuba default is x)
+      - face normals            → face_normals = true (otherwise vertex normals are interpolated)
+      - PCG32 per pixel         → independent sampler (statistical comparison, not per pixel)
+      - emitter: one-sided, front face = triangle winding (same as ours)
+      - light also reflects     → diffuse BSDF on the light shape (albedo 0.78)
+
+    Parameters can be overridden from render.py / command line:
+      mitsuba -D spp=4096 -D max_depth=9 cornell_box.xml
+-->
+<scene version="3.0.0">
+    <default name="spp" value="64"/>
+    <default name="max_depth" value="9"/>     <!-- ours maxDepth 8 -->
+    <default name="rr_depth" value="5"/>
+    <default name="width" value="800"/>
+    <default name="height" value="450"/>
+
+    <!-- ===== integrator ===== -->
+    <integrator type="path">
+        <integer name="max_depth" value="$max_depth"/>
+        <integer name="rr_depth" value="$rr_depth"/>
+    </integrator>
+
+    <!-- ===== camera (main.cpp: kCameraFrom, kCameraAt, kCameraUp, kVFovDegrees) ===== -->
+    <sensor type="perspective">
+        <float name="fov" value="45"/>
+        <string name="fov_axis" value="y"/>
+        <transform name="to_world">
+            <lookat origin="0, 1, 3.5" target="0, 1, 0" up="0, 1, 0"/>
+        </transform>
+
+        <sampler type="independent">
+            <integer name="sample_count" value="$spp"/>
+        </sampler>
+
+        <film type="hdrfilm">
+            <integer name="width" value="$width"/>
+            <integer name="height" value="$height"/>
+            <string name="file_format" value="pfm"/>
+            <string name="pixel_format" value="rgb"/>
+            <string name="component_format" value="float32"/>
+            <rfilter type="box"/>
+        </film>
+    </sensor>
+
+    <!-- ===== materials (main.cpp: kCornellMaterials) ===== -->
+    <bsdf type="diffuse" id="leftWall">
+        <rgb name="reflectance" value="0.63, 0.065, 0.05"/>
+    </bsdf>
+    <bsdf type="diffuse" id="rightWall">
+        <rgb name="reflectance" value="0.14, 0.45, 0.091"/>
+    </bsdf>
+    <bsdf type="diffuse" id="white">          <!-- floor, ceiling, backWall, shortBox, tallBox -->
+        <rgb name="reflectance" value="0.725, 0.71, 0.68"/>
+    </bsdf>
+    <bsdf type="diffuse" id="light">
+        <rgb name="reflectance" value="0.78, 0.78, 0.78"/>
+    </bsdf>
+
+    <!-- ===== shapes (../meshes from split_obj.py) ===== -->
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_leftWall.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="leftWall"/>
+    </shape>
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_rightWall.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="rightWall"/>
+    </shape>
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_floor.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="white"/>
+    </shape>
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_ceiling.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="white"/>
+    </shape>
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_backWall.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="white"/>
+    </shape>
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_shortBox.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="white"/>
+    </shape>
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_tallBox.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="white"/>
+    </shape>
+
+    <!-- light: emits (one-sided, front = winding) and also reflects -->
+    <shape type="obj">
+        <string name="filename" value="../meshes/cornell_light.obj"/>
+        <boolean name="face_normals" value="true"/>
+        <ref id="light"/>
+        <emitter type="area">
+            <rgb name="radiance" value="17, 12, 4"/>
+        </emitter>
+    </shape>
+</scene>

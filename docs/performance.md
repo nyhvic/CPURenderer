@@ -21,3 +21,5 @@ AMD Ryzen 7 7800X3D 8-Core Processor (4.20 GHz), 8/16, Windows <25H2>, MSVC <18.
 | 2026-10-24 | Add : BSDF sampling, indirect render (day 16) | Cornell (36 tris) | 800×450 | 64 | PathBSDF(d8) | 16 | 1677.6 ms / 1692.48 ms | BSDF sampling, indirect |
 | 2026-10-27 | Feat : add path tracing using NEE+BDSF sampling MIS(day17) | Cornell (36 tris) | 800×450 | 64 | Path(d8) | 16 | 2773.16 ms / 2815.16 ms | Path tracing with MIS |
 | 2026-10-27 | Feat : russian roulette to Path(day 18) | Cornell (36 tris) | 800×450 | 64 | Path(d8, r5) | 16 | 2080.61 ms / 2189.3 ms | Path tracing with MIS |
+| 2026-10-30 | Feat : russian roulette to Path(day 18) | Cornell (36 tris) | 800×450 | 256 | Path(d1) | 16 | 3130.13 ms / 3203.9 ms | direct, 256spp to compare with ref d2 |
+| 2026-10-30 | Feat : russian roulette to Path(day 18) | Cornell (36 tris) | 800×450 | 256 | Path(d8, r5) | 16 | 8429.01 ms / 8546.6 ms | d8, r5 256spp to compare with ref d9 |
