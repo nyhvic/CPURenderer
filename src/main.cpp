@@ -100,12 +100,12 @@ int main() {
     RendererSettings settings;
     settings.width = 800;
     settings.height = 450;
-    settings.samplesPerPixel = 64;
+    settings.samplesPerPixel = 4096;
     settings.seed = 42;
     settings.threadCount = 0;
     settings.integrator.mode = RenderMode::Path;
     settings.integrator.maxDepth = 8;
-    settings.integrator.rrDepth = 9;
+    settings.integrator.rrDepth = 5;
 
     Scene scene;
     if(!loadCornellBox(scene))return 1;
