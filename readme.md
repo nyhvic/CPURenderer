@@ -2,6 +2,7 @@
 
 ## 간단한 패스트레이싱 구조 구현 + RIS, ReSTIR 구현 목표  
 - mitsuba로 렌더링한 씬을 레퍼런스로 사용할 예정
+- python 3.12, mitsuba 3.8.0 사용
 
 #### 주석, 커밋메시지 : 영어로 작성
 - 파일명: snake_case (vec3.h, mesh_gen.cpp)

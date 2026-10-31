@@ -100,7 +100,7 @@ int main() {
     RendererSettings settings;
     settings.width = 800;
     settings.height = 450;
-    settings.samplesPerPixel = 4096;
+    settings.samplesPerPixel = 256;
     settings.seed = 42;
     settings.threadCount = 0;
     settings.integrator.mode = RenderMode::Path;

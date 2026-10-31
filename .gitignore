@@ -14,3 +14,8 @@ cmake-build-*/
 
 # ---- 렌더 결과 이미지 ----
 output/
+
+# ---- python ----
+mitsuba/output/
+mitsuba/__pycache__/
+.ipynb_checkpoints/
