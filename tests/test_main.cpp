@@ -1977,6 +1977,10 @@ static void testSceneLights() {
         Scene scene = makeLightTestScene();
         assert(scene.materialCount() == 3);
         for (int id = 0; id < scene.materialCount(); ++id) {
+            const Material& m = scene.material(id);
+            std::cout << id << ": type " << static_cast<int>(m.type)
+                << " albedo " << m.albedo.x << " " << m.albedo.y << " " << m.albedo.z
+                << " emission " << m.emission.x << " " << m.emission.y << " " << m.emission.z << "\n";
             assert(approx(scene.material(id).albedo, Color(0.8, 0.8, 0.8)));
             assert(approx(scene.material(id).emission, Color(0, 0, 0)));
         }
@@ -3275,6 +3279,200 @@ static void testRussianRoulette() {
     std::cout << "[pass] Russian roulette\n";
 }
 
+
+// ---------------------------------------------------------------------------
+// Conductor (perfect mirror)
+// ---------------------------------------------------------------------------
+
+// 길이 유지 / 입사각 = 반사각 / 한 평면 / wo + wr ∥ n / 두 번 반사 = 원래
+static void testReflect() {
+    PCG32 rng(141, 0);
+    for (int i = 0; i < 10000; ++i) {
+        const Vec3 n = randomUnitVector(rng);
+        const Vec3 wo = randomUnitVector(rng);
+        const Vec3 wr = reflect(wo, n);
+        assert(approx(length(wr), 1.0, 1e-12));
+        assert(approx(dot(n, wr), dot(n, wo), 1e-12));
+        assert(std::fabs(dot(cross(n, wo), wr)) < 1e-12);           // n, wo, wr 가 한 평면
+        assert(length(cross(wo + wr, n)) < 1e-12);                     // 접선 성분이 상쇄 → 법선 방향만 남음
+        assert(approx(reflect(wr, n), wo, 1e-12));
+    }
+    assert(approx(reflect(Vec3(0, 0, 1), Vec3(0, 0, 1)), Vec3(0, 0, 1)));    // 수직 입사 → 그대로
+    assert(approx(reflect(normalize(Vec3(1, 0, 1)), Vec3(0, 0, 1)), normalize(Vec3(-1, 0, 1))));
+    std::cout << "[pass] reflect\n";
+}
+
+// 샘플: delta, 방향, 가중치 = R / 뒤쪽 wo → 무효 / eval·pdf = 0 (반사 방향 포함) / Diffuse 는 isDelta = false
+static void testSampleConductor() {
+    Material mirror;
+    mirror.type = MaterialType::Conductor;
+    mirror.albedo = Color(0.9, 0.8, 0.7);
+    assert(isDelta(mirror));
+
+    Material diffuse;
+    assert(diffuse.type == MaterialType::Diffuse && !isDelta(diffuse));
+
+    PCG32 rng(142, 0);
+    for (int i = 0; i < 5000; ++i) {
+        const Vec3 n = randomUnitVector(rng);
+        Vec3 wo = randomUnitVector(rng);
+        if (dot(n, wo) < 0) wo = -wo;
+        if (dot(n, wo) < 1e-6) continue;
+
+        BSDFSample s = sampleBSDF(mirror, n, wo, rng.nextDouble(), rng.nextDouble());
+        assert(s.isDelta);
+        assert(s.pdfSolidAngle > 0.0);
+        assert(approx(s.wi, reflect(wo, n), 1e-12));
+        const double cosI = dot(n, s.wi);
+        assert(cosI > 0.0);
+        assert(approx(s.f * (cosI / s.pdfSolidAngle), mirror.albedo, 1e-9));     // 경로 가중치 = R
+
+        // 난수와 무관 (결정적)
+        BSDFSample s2 = sampleBSDF(mirror, n, wo, rng.nextDouble(), rng.nextDouble());
+        assert(s2.wi.x == s.wi.x && s2.wi.y == s.wi.y && s2.wi.z == s.wi.z);
+        assert(s2.f.x == s.f.x && s2.f.y == s.f.y && s2.f.z == s.f.z);
+
+        // eval / pdf 는 반사 방향을 넣어도 0 (델타는 값으로 표현 불가)
+        assert(isBlack(evalBSDF(mirror, n, wo, s.wi)));
+        assert(pdfBSDF(mirror, n, wo, s.wi) == 0.0);
+        assert(isBlack(evalBSDF(mirror, n, wo, n)));
+
+        // 뒤쪽 wo → 무효
+        assert(sampleBSDF(mirror, n, -wo, 0.5, 0.5).pdfSolidAngle == 0.0);
+
+        // Diffuse 샘플은 delta 아님 (기존 동작 유지)
+        assert(!sampleBSDF(diffuse, n, wo, rng.nextDouble(), rng.nextDouble()).isDelta);
+    }
+    std::cout << "[pass] Conductor sampling\n";
+}
+
+// 퍼니스 상자: 아래·위 면은 재질 "mirror", 나머지 네 면은 "wall" (kFurnaceObj 와 같은 기하, 안쪽 법선)
+static const char* kMirrorFurnaceObj =
+"v -1 -1 -1\nv  1 -1 -1\nv  1  1 -1\nv -1  1 -1\n"
+"v -1 -1  1\nv  1 -1  1\nv  1  1  1\nv -1  1  1\n"
+"usemtl wall\n"
+"f 8 7 6 5\n"      // z = +1
+"f 3 4 1 2\n"      // z = -1
+"f 7 3 2 6\n"      // x = +1
+"f 4 8 5 1\n"      // x = -1
+"usemtl mirror\n"
+"f 4 3 7 8\n"      // y = +1
+"f 5 6 2 1\n";     // y = -1
+
+static Scene makeMirrorFurnaceScene(const Color& albedo, const Color& emission, bool allMirror) {
+    ObjMesh mesh;
+    assert(loadObjString(kMirrorFurnaceObj, mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    Material wall, mirror;
+    wall.albedo = mirror.albedo = albedo;
+    wall.emission = mirror.emission = emission;
+    mirror.type = MaterialType::Conductor;
+    if (allMirror) wall.type = MaterialType::Conductor;
+    assert(scene.setMaterial("wall", wall));
+    assert(scene.setMaterial("mirror", mirror));
+    scene.buildLights();
+    return scene;
+}
+
+// 거울에 비친 광원 = R · L_e (정확) / 거울 퍼니스 (정확) / 섞인 퍼니스 평균 / PathBSDF 와 같은 평균
+static void testPathConductor() {
+    IntegratorSettings path, pathBSDF;
+    path.mode = RenderMode::Path;
+    pathBSDF.mode = RenderMode::PathBSDF;
+    path.rrDepth = pathBSDF.rrDepth = 1000;                          // RR 끔 (결정적 비교를 위해)
+
+    // 바닥이 거울: 바닥을 보면 거울 반사로 lightA 를 봄 → 정확히 R · L_e (NEE 없음, MIS 가중치 1)
+    {
+        Scene scene = makeLightTestScene();
+        Material lightA, lightB, floor;
+        lightA.emission = Color(1, 2, 3);
+        lightB.emission = Color(4, 5, 6);
+        floor.type = MaterialType::Conductor;
+        floor.albedo = Color(0.9, 0.8, 0.7);
+        assert(scene.setMaterial("lightA", lightA));
+        assert(scene.setMaterial("lightB", lightB));
+        assert(scene.setMaterial("floor", floor));
+        scene.buildLights();
+
+        // (0.4, 1, 0.5) → 바닥 (0.5, 0, 0.5) → 반사 방향 (0.1, 1, 0) → y = 2 에서 x = 0.7 (lightA 안)
+        const Point3 eye(0.4, 1.0, 0.5);
+        const Ray ray(eye, normalize(Point3(0.5, 0.0, 0.5) - eye));
+        const Color expected = floor.albedo * lightA.emission;
+
+        PCG32 rng(143, 0);
+        path.maxDepth = 0;
+        assert(isBlack(radiance(scene, ray, rng, path)));            // 거울 자체는 빛을 안 냄
+        path.maxDepth = 1;
+        for (int i = 0; i < 100; ++i) {
+            Color L = radiance(scene, ray, rng, path);
+            assert(approx(L, expected, 1e-9));                        // 가중치 1 이 아니면 여기서 실패
+        }
+        // 더 깊으면 광원 표면(albedo 0.8)이 거울 바닥을 통해 다시 빛을 받아서 더해짐 → 줄지는 않음
+        path.maxDepth = 3;
+        for (int i = 0; i < 100; ++i) {
+            Color L = radiance(scene, ray, rng, path);
+            for (int c = 0; c < 3; ++c) assert(L[c] >= expected[c] - 1e-9);
+        }
+
+        // 반사 방향이 광원을 빗나가면 0 (반사 방향 (0.3, 1, 0) → x = 1.1, lightA 밖)
+        const Point3 eye2(0.2, 1.0, 0.5);
+        path.maxDepth = 1;
+        assert(isBlack(radiance(scene, Ray(eye2, normalize(Point3(0.5, 0.0, 0.5) - eye2)), rng, path)));
+    }
+
+    // 전부 거울인 퍼니스: 경로가 결정적 → 레이마다 정확히 L_e · Σ R^k
+    {
+        const Color albedo(0.5, 0.7, 0.9);
+        const Color emission(1.0, 2.0, 0.5);
+        Scene furnace = makeMirrorFurnaceScene(albedo, emission, true);
+        PCG32 rng(144, 0);
+        int total = 0, exact = 0;
+        for (int depth = 0; depth <= 6; ++depth) {
+            path.maxDepth = depth;
+            Color expected(0.0), ak(1.0);
+            for (int k = 0; k <= depth; ++k) {
+                expected += emission * ak;
+                ak = ak * albedo;
+            }
+            for (int i = 0; i < 200; ++i) {
+                Point3 o(rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8);
+                Vec3 d = randomUnitVector(rng);
+                Color L = radiance(furnace, Ray(o, d), rng, path);
+                for (int c = 0; c < 3; ++c) assert(L[c] <= expected[c] + 1e-9);
+                ++total;
+                if (approx(L, expected, 1e-9)) ++exact;
+            }
+        }
+        std::cout << "  mirror furnace: exact " << exact << " / " << total << " rays\n";
+        assert(exact >= total * 0.99);                                // 모서리 kTMin 누수만 허용 (Day 16 과 같음)
+    }
+
+    // 거울 + 확산 퍼니스: 평균 = L_e · Σ a^k (delta ↔ 비delta 전환마다 MIS 가 맞아야 함), PathBSDF 와도 같음
+    {
+        const Color albedo(0.5, 0.7, 0.9);
+        const Color emission(1.0, 2.0, 0.5);
+        Scene furnace = makeMirrorFurnaceScene(albedo, emission, false);
+        const Ray inside(Point3(0.1, 0.2, 0.3), normalize(Vec3(0.3, -0.5, -0.2)));
+        for (int depth = 1; depth <= 4; ++depth) {
+            path.maxDepth = pathBSDF.maxDepth = depth;
+            Color expected(0.0), ak(1.0);
+            for (int k = 0; k <= depth; ++k) {
+                expected += emission * ak;
+                ak = ak * albedo;
+            }
+            RadianceStats mis = radianceStats(furnace, inside, path, 100000, 145 + depth);
+            assertRelClose(mis.mean, expected, 0.01);
+            RadianceStats bsdf = radianceStats(furnace, inside, pathBSDF, 2000, 150 + depth);
+            assertRelClose(bsdf.mean, expected, 1e-3);                // PathBSDF 는 퍼니스에서 노이즈 없음 (모서리 누수만)
+        }
+        std::cout << "  mixed mirror / diffuse furnace: Path mean = L_e * sum(a^k)\n";
+    }
+
+    std::cout << "[pass] Path tracing with conductor\n";
+}
+
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -3310,6 +3508,9 @@ int main() {
     testPowerHeuristic();
     testPathMIS();
     testRussianRoulette();
+    testReflect(); 
+    testSampleConductor(); 
+    testPathConductor();
 
     std::cout << "All unit tests passed.\n";
 

@@ -88,6 +88,10 @@ static bool loadCornellBox(Scene& scene) {
             }
         }
 
+        // temporary, for testing conductor material. be changed 
+        Material mirror; mirror.type = MaterialType::Conductor; mirror.albedo = Color(0.9, 0.9, 0.9);
+        scene.setMaterial("tallBox", mirror);
+
         scene.buildLights();
         std::cout << "lights : " << scene.lightCount() << " total area : " << scene.lightArea() << '\n';
     }

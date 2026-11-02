@@ -200,7 +200,7 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 	Ray r = ray;
 	Point3 prevPoint(0.0);
 	double prevPDFBSDF = 1.0;
-	bool prevSpecular = true; // not use Specular material now, it can be used for i==0 flag now
+	bool prevSpecular = true; // prev has delta distribution, conductor or dielectric, for MIS weight of direct emission
 
 	for (int i = 0; ; ++i) {
 		// direct emission
@@ -218,12 +218,12 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 		Vec3 n = faceForward(rec.normal, r.direction); // p_{i+1}'s normal, same side as wo 
 
 		// emitter sampling
-		L += beta * estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, true); // \beta_i W_E(w_{i+1}) f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} / p_E(w_{i+1})
+		if (!isDelta(m)) L += beta * estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, true); // \beta_i W_E(w_{i+1}) f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} / p_E(w_{i+1})
 
 		// BSDF sampling
 		BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
 		if (s.pdfSolidAngle <= 0)break;
-		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
+		beta = beta * s.f * (std::abs(dot(n, s.wi)) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
 		if (isBlack(beta))break;
 
 		// Russian roulette: continue to p_{i+2} with probability q, E[beta / q · 1{u < q}] = beta
@@ -237,7 +237,7 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 
 		prevPoint = rec.hitPoint;
 		prevPDFBSDF = s.pdfSolidAngle;
-		prevSpecular = false;
+		prevSpecular = s.isDelta;
 		r = Ray(rec.hitPoint, s.wi);
 	}
 	return L;
