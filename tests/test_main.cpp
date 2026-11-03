@@ -2647,6 +2647,7 @@ static void testRadianceDirect() {
     std::cout << "[pass] radiance (Direct)\n";
 }
 
+
 // ---------------------------------------------------------------------------
 // Frame / cosine hemisphere / BSDF sampling
 // ---------------------------------------------------------------------------
@@ -2767,7 +2768,7 @@ static void testSampleBSDF() {
 
         // wo 가 뒤쪽이면 무효
         {
-            BSDFSample bad = sampleBSDF(m, n, -wo, rng.nextDouble(), rng.nextDouble());
+            BSDFSample bad = sampleBSDF(m, n, -wo, true, rng.nextDouble(), rng.nextDouble());
             assert(bad.pdfSolidAngle == 0.0);
             assert(pdfBSDF(m, n, -wo, n) == 0.0);
         }
@@ -2776,7 +2777,7 @@ static void testSampleBSDF() {
         Vec3 meanDir(0.0);
         int valid = 0;
         for (int i = 0; i < kN; ++i) {
-            BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
+            BSDFSample s = sampleBSDF(m, n, wo, true, rng.nextDouble(), rng.nextDouble());
             if (s.pdfSolidAngle <= 0.0) continue;                // 정확히 지평선인 경우만 (사실상 없음)
             ++valid;
 
@@ -2805,7 +2806,6 @@ static void testSampleBSDF() {
 
     std::cout << "[pass] BSDF sampling\n";
 }
-
 
 // ---------------------------------------------------------------------------
 // Path tracing (BSDF sampling only)
@@ -3280,6 +3280,25 @@ static void testRussianRoulette() {
 }
 
 
+// ===========================================================================
+// [Day 21-A] 완전 거울 (Conductor, delta BSDF) 테스트 — test_main.cpp 에 붙여넣을 부분
+//
+// 1) 아래 섹션 전체를 testRussianRoulette() 아래, main() 위에 붙여넣기
+//    (randomUnitVector, makeLightTestScene, radianceStats, assertRelClose, loadObjString, approx, PCG32 를 그대로 사용)
+// 2) main() 의 단위 테스트 쪽에 testReflect(); testSampleConductor(); testPathConductor(); 추가
+//
+// 전제: MaterialType { Diffuse, Conductor, Dielectric }, isDelta(m)
+//       reflect(wo, n) = 2 dot(n, wo) n - wo
+//       Conductor: sampleBSDF → wi = reflect(wo, n), isDelta, pdf = 1, f = R / cos (f·cos/pdf = R)
+//                  evalBSDF = 0, pdfBSDF = 0
+//       radiancePath: delta 꼭짓점에서 NEE 생략, prevSpecular = s.isDelta
+//
+// 핵심 검사:
+//   - 거울은 노이즈 없이 결정적 → 거울로 본 광원 = 정확히 R · L_e (MIS 가중치 1 이어야 함)
+//   - 거울 퍼니스: 레이마다 정확히 L_e · Σ R^k
+//   - 거울 + 확산 섞인 퍼니스: Path(MIS) 평균 = 정답 (delta ↔ 비delta 전환에서 MIS 가 맞는지)
+// ===========================================================================
+
 // ---------------------------------------------------------------------------
 // Conductor (perfect mirror)
 // ---------------------------------------------------------------------------
@@ -3319,7 +3338,7 @@ static void testSampleConductor() {
         if (dot(n, wo) < 0) wo = -wo;
         if (dot(n, wo) < 1e-6) continue;
 
-        BSDFSample s = sampleBSDF(mirror, n, wo, rng.nextDouble(), rng.nextDouble());
+        BSDFSample s = sampleBSDF(mirror, n, wo, true, rng.nextDouble(), rng.nextDouble());
         assert(s.isDelta);
         assert(s.pdfSolidAngle > 0.0);
         assert(approx(s.wi, reflect(wo, n), 1e-12));
@@ -3328,7 +3347,7 @@ static void testSampleConductor() {
         assert(approx(s.f * (cosI / s.pdfSolidAngle), mirror.albedo, 1e-9));     // 경로 가중치 = R
 
         // 난수와 무관 (결정적)
-        BSDFSample s2 = sampleBSDF(mirror, n, wo, rng.nextDouble(), rng.nextDouble());
+        BSDFSample s2 = sampleBSDF(mirror, n, wo, true, rng.nextDouble(), rng.nextDouble());
         assert(s2.wi.x == s.wi.x && s2.wi.y == s.wi.y && s2.wi.z == s.wi.z);
         assert(s2.f.x == s.f.x && s2.f.y == s.f.y && s2.f.z == s.f.z);
 
@@ -3338,10 +3357,10 @@ static void testSampleConductor() {
         assert(isBlack(evalBSDF(mirror, n, wo, n)));
 
         // 뒤쪽 wo → 무효
-        assert(sampleBSDF(mirror, n, -wo, 0.5, 0.5).pdfSolidAngle == 0.0);
+        assert(sampleBSDF(mirror, n, -wo, true, 0.5, 0.5).pdfSolidAngle == 0.0);
 
         // Diffuse 샘플은 delta 아님 (기존 동작 유지)
-        assert(!sampleBSDF(diffuse, n, wo, rng.nextDouble(), rng.nextDouble()).isDelta);
+        assert(!sampleBSDF(diffuse, n, wo, true, rng.nextDouble(), rng.nextDouble()).isDelta);
     }
     std::cout << "[pass] Conductor sampling\n";
 }
@@ -3474,8 +3493,265 @@ static void testPathConductor() {
 
 
 // ---------------------------------------------------------------------------
-// main
+// Dielectric (smooth glass)
 // ---------------------------------------------------------------------------
+
+// 정면 / 60° / Brewster / 스치는 각 / 임계각 / 가역성 / 범위
+static void testFresnelDielectric() {
+    const double ior = 1.5;
+    assert(approx(fresnelDielectric(1.0, ior), 0.04, 1e-12));                 // ((1.5 - 1) / (1.5 + 1))^2
+    assert(approx(fresnelDielectric(1.0, 1.0 / ior), 0.04, 1e-12));           // 정면은 방향 무관
+    assert(approx(fresnelDielectric(0.5, ior), 0.0892, 2e-4));                 // 60°: (0.0018 + 0.1766) / 2
+
+    // Brewster 각 (tanθ = η): 평행 성분 반사 0 → F = r_perp^2 / 2 ≈ 0.0740
+    const double thetaB = std::atan(ior);
+    assert(approx(fresnelDielectric(std::cos(thetaB), ior), 0.0740, 2e-4));
+
+    assert(fresnelDielectric(1e-6, ior) > 0.99);                               // 스치는 각 → 거울처럼
+    assert(fresnelDielectric(1.0, 1.0) == 0.0);                                 // 같은 매질 → 반사 없음
+
+    // 유리 → 공기 임계각 sinθc = 1 / 1.5 (≈ 41.8°)
+    const double thetaC = std::asin(1.0 / ior);
+    assert(fresnelDielectric(std::cos(thetaC + 1e-6), 1.0 / ior) == 1.0);     // 넘으면 전반사
+    assert(fresnelDielectric(std::cos(thetaC - 1e-3), 1.0 / ior) < 1.0);
+    assert(fresnelDielectric(std::cos(50.0 * kPi / 180.0), 1.0 / ior) == 1.0);
+
+    // 가역성: 공기 → 유리 (θi) 와 유리 → 공기 (θt) 의 반사율이 같음
+    for (int k = 1; k < 90; ++k) {
+        const double thetaI = k * kPi / 180.0;
+        const double sinT = std::sin(thetaI) / ior;
+        const double cosT = std::sqrt(1.0 - sinT * sinT);
+        assert(approx(fresnelDielectric(std::cos(thetaI), ior), fresnelDielectric(cosT, 1.0 / ior), 1e-12));
+    }
+
+    // 범위, 입력 clamp (부동소수점 오차로 1 을 넘거나 0 보다 작은 cos)
+    for (int k = 0; k <= 1000; ++k) {
+        const double c = k / 1000.0;
+        for (double eta : {ior, 1.0 / ior, 1.33, 2.4}) {
+            const double F = fresnelDielectric(c, eta);
+            assert(F >= 0.0 && F <= 1.0);
+        }
+    }
+    assert(std::isfinite(fresnelDielectric(1.0 + 1e-15, ior)));
+    assert(std::isfinite(fresnelDielectric(-1e-15, ior)));
+
+    std::cout << "[pass] Fresnel dielectric\n";
+}
+
+// 단위 길이 / -n 쪽 / Snell / 한 평면 / 되돌리면 원래 방향 / 전반사 ↔ F = 1 일관성
+static void testRefract() {
+    PCG32 rng(161, 0);
+    int refracted = 0, tir = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const Vec3 n = randomUnitVector(rng);
+        Vec3 wo = randomUnitVector(rng);
+        if (dot(n, wo) < 0) wo = -wo;
+        if (dot(n, wo) < 1e-6) continue;
+        const double eta = (i % 2 == 0) ? 1.5 : 1.0 / 1.5;
+
+        Vec3 wt;
+        const bool ok = refract(wo, n, eta, wt);
+        assert(ok == (fresnelDielectric(dot(n, wo), eta) < 1.0));           // 두 함수의 전반사 판정이 같아야 함
+        if (!ok) { ++tir; continue; }
+        ++refracted;
+
+        assert(approx(length(wt), 1.0, 1e-9));
+        assert(dot(n, wt) < 0.0);                                             // 반대쪽으로 나감
+        assert(std::fabs(dot(cross(n, wo), wt)) < 1e-9);                      // n, wo, wt 한 평면
+        const double sinI = length(cross(n, wo));
+        const double sinT = length(cross(n, wt));
+        assert(approx(sinT, sinI / eta, 1e-9));                               // Snell: η_i sinθi = η_t sinθt
+
+        // 반대 방향으로 굴절시키면 원래 방향 (빛의 경로 가역성)
+        // 단, 굴절 방향이 거의 지평선(sinθt ≈ 1)이면 반대로는 반올림 오차로 전반사 판정될 수 있어 제외
+        if (sinT < 0.999) {
+            Vec3 back;
+            assert(refract(wt, -n, 1.0 / eta, back));          // 유리 쪽에서 wt 방향을 보는 레이 → 공기로 나가면 wo
+            assert(approx(back, wo, 1e-9));
+        }
+    }
+    assert(refracted > 1000 && tir > 1000);                                   // 유리 → 공기에서 전반사가 실제로 생김
+
+    // 정면 입사 → 그대로 통과
+    Vec3 wt;
+    assert(refract(Vec3(0, 0, 1), Vec3(0, 0, 1), 1.5, wt));
+    assert(approx(wt, Vec3(0, 0, -1), 1e-12));
+    std::cout << "[pass] refract\n";
+}
+
+// 반사 비율 = F / 가중치 (반사 1, 굴절 1/η²) / 방향 / delta / eval·pdf 0 / 전반사면 항상 반사 / 뒤쪽 무효
+static void testSampleDielectric() {
+    Material glass;
+    glass.type = MaterialType::Dielectric;
+    glass.ior = 1.5;
+    assert(isDelta(glass));
+
+    PCG32 rng(162, 0);
+    for (int trial = 0; trial < 40; ++trial) {
+        const Vec3 n = randomUnitVector(rng);
+        Vec3 wo = randomUnitVector(rng);
+        if (dot(n, wo) < 0) wo = -wo;
+        if (dot(n, wo) < 0.05) continue;
+        const bool frontFace = (trial % 2 == 0);
+        const double eta = frontFace ? glass.ior : 1.0 / glass.ior;
+        const double F = fresnelDielectric(dot(n, wo), eta);
+
+        constexpr int kN = 20000;
+        int reflections = 0;
+        for (int i = 0; i < kN; ++i) {
+            BSDFSample s = sampleBSDF(glass, n, wo, frontFace, rng.nextDouble(), rng.nextDouble());
+            assert(s.isDelta && s.pdfSolidAngle > 0.0);
+            const double cosWi = dot(n, s.wi);
+            const Color weight = s.f * (std::fabs(cosWi) / s.pdfSolidAngle);
+            if (cosWi > 0.0) {                                                  // 반사
+                ++reflections;
+                assert(approx(s.wi, reflect(wo, n), 1e-12));
+                assert(approx(weight, Color(1.0), 1e-9));
+            }
+            else {                                                            // 굴절
+                Vec3 wt;
+                assert(refract(wo, n, eta, wt));
+                assert(approx(s.wi, wt, 1e-12));
+                assert(approx(weight, Color(1.0 / (eta * eta)), 1e-9));        // radiance 1/η² 스케일
+            }
+            assert(isBlack(evalBSDF(glass, n, wo, s.wi)));
+            assert(pdfBSDF(glass, n, wo, s.wi) == 0.0);
+        }
+        const double ratio = static_cast<double>(reflections) / kN;
+        const double sigma = std::sqrt(std::max(F * (1.0 - F), 1e-12) / kN);
+        assert(std::fabs(ratio - F) < 5.0 * sigma + 1e-9);                     // 반사 비율 = F
+        if (F == 1.0) assert(reflections == kN);                                // 전반사
+    }
+
+    // 뒤쪽 wo → 무효
+    assert(sampleBSDF(glass, Vec3(0, 0, 1), Vec3(0, 0, -1), true, 0.5, 0.5).pdfSolidAngle == 0.0);
+    std::cout << "[pass] Dielectric sampling\n";
+}
+
+// Cornell box 의 상자 두 개: 모든 삼각형 법선이 바깥을 향해야 유리의 안/밖 판별(frontFace)이 맞음
+static void testCornellBoxWinding() {
+    ObjMesh mesh;
+    assert(loadOBJ(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj", mesh));
+    for (const char* name : { "shortBox", "tallBox" }) {
+        int id = -1;
+        for (int k = 0; k < static_cast<int>(mesh.materialNames.size()); ++k)
+            if (mesh.materialNames[k] == name) id = k;
+        assert(id >= 0);
+
+        Vec3 center(0.0);
+        int count = 0;
+        for (size_t t = 0; t < mesh.triangles.size(); ++t) {
+            if (mesh.materialIDs[t] != id) continue;
+            const Triangle& tri = mesh.triangles[t];
+            center += (tri.v0 + tri.v1 + tri.v2) / 3.0;
+            ++count;
+        }
+        assert(count > 0);
+        center /= count;
+
+        for (size_t t = 0; t < mesh.triangles.size(); ++t) {
+            if (mesh.materialIDs[t] != id) continue;
+            const Triangle& tri = mesh.triangles[t];
+            const Vec3 normal = cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
+            const Vec3 out = (tri.v0 + tri.v1 + tri.v2) / 3.0 - center;
+            assert(dot(normal, out) > 0.0);                                    // 바깥을 향함
+        }
+        std::cout << "  " << name << ": " << count << " triangles, all outward\n";
+    }
+    std::cout << "[pass] Cornell box winding\n";
+}
+
+// 면 인덱스는 음수(뒤에서부터) → kFurnaceObj 뒤에 이어 붙여도 이 상자의 정점 8개를 가리킴
+static const char* kGlassBoxObj =
+"v -0.3 -0.3 -0.3\nv  0.3 -0.3 -0.3\nv  0.3  0.3 -0.3\nv -0.3  0.3 -0.3\n"
+"v -0.3 -0.3  0.3\nv  0.3 -0.3  0.3\nv  0.3  0.3  0.3\nv -0.3  0.3  0.3\n"
+"usemtl glass\n"
+"f -4 -3 -2 -1\n"      // z = +0.3, 법선 +z (바깥)
+"f -7 -8 -5 -6\n"      // z = -0.3, 법선 -z
+"f -3 -7 -6 -2\n"      // x = +0.3, 법선 +x
+"f -8 -4 -1 -5\n"      // x = -0.3, 법선 -x
+"f -1 -2 -6 -5\n"      // y = +0.3, 법선 +y
+"f -8 -7 -3 -4\n";     // y = -0.3, 법선 -y
+
+static Scene makeGlassFurnaceScene(const Color& emission) {
+    ObjMesh mesh;
+    assert(loadObjString((std::string(kFurnaceObj) + kGlassBoxObj).c_str(), mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    Material wall, glass;
+    wall.albedo = Color(0.0);                     // 빛만 내고 반사 안 함 → 경로는 벽에 닿으면 끝
+    wall.emission = emission;
+    glass.type = MaterialType::Dielectric;
+    glass.ior = 1.5;
+    assert(scene.setMaterial("wall", wall));
+    assert(scene.setMaterial("glass", glass));
+    scene.buildLights();
+    return scene;
+}
+
+// 유리 퍼니스: 밖에서 출발 = L_e, 안에서 출발 = η² L_e (레이마다 정확히) / Path 와 PathBSDF 둘 다
+static void testPathDielectric() {
+    // 바깥 상자 면들의 법선이 안쪽인지, 유리 상자 법선이 바깥인지 (테스트 기하 자체 확인)
+    {
+        ObjMesh mesh;
+        assert(loadObjString(kGlassBoxObj, mesh));
+        for (const Triangle& tri : mesh.triangles) {
+            const Vec3 normal = cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
+            assert(dot(normal, (tri.v0 + tri.v1 + tri.v2) / 3.0) > 0.0);
+        }
+    }
+
+    const Color emission(1.0, 2.0, 0.5);
+    const double ior = 1.5;
+    Scene furnace = makeGlassFurnaceScene(emission);
+
+    for (RenderMode mode : {RenderMode::Path, RenderMode::PathBSDF}) {
+        IntegratorSettings settings;
+        settings.mode = mode;
+        settings.maxDepth = 64;                   // 유리 안 내부 반사가 여러 번 있어도 끝까지
+        settings.rrDepth = 1000;                  // RR 끔 → 가중치가 정확히 곱해짐
+
+        PCG32 rng(163, 0);
+        int outsideTotal = 0, outsideExact = 0, insideTotal = 0, insideExact = 0, enteredGlass = 0, trapped = 0;
+        const double kCosCritical = std::sqrt(1.0 - 1.0 / (ior * ior));          // cos(41.8°)
+        for (int i = 0; i < 8000; ++i) {
+            const bool inside = (i % 2 == 1);
+            const double range = inside ? 0.25 : 0.95;
+            Point3 o(rng.nextDouble() * 2 - 1, rng.nextDouble() * 2 - 1, rng.nextDouble() * 2 - 1);
+            o = o * range;
+            if (!inside && std::fabs(o.x) < 0.35 && std::fabs(o.y) < 0.35 && std::fabs(o.z) < 0.35) continue;
+            const Vec3 d = randomUnitVector(rng);
+            // 정육면체 유리 안: 반사는 방향 성분의 부호만 바꿈 → 세 성분이 모두 cos(임계각) 보다 작으면
+            // 모든 면에서 전반사되어 영원히 갇힘 (물리적으로 맞음) → 나갈 수 있는 레이만 검사
+            if (inside && std::max({ std::fabs(d.x), std::fabs(d.y), std::fabs(d.z) }) < kCosCritical + 1e-3) {
+                ++trapped;
+                continue;
+            }
+
+            const Color expected = inside ? emission * (ior * ior) : emission;
+            const Color L = radiance(furnace, Ray(o, d), rng, settings);
+            const bool exact = approx(L, expected, 1e-9);
+            if (inside) { ++insideTotal; insideExact += exact; }
+            else {
+                ++outsideTotal; outsideExact += exact;
+                HitRecord rec;
+                if (furnace.intersect(Ray(o, d), 1e-4, std::numeric_limits<double>::infinity(), rec) &&
+                    furnace.materialName(furnace.materialID(rec)) == "glass")
+                    ++enteredGlass;
+            }
+        }
+        std::cout << "  " << (mode == RenderMode::Path ? "Path    " : "PathBSDF")
+            << ": outside exact " << outsideExact << " / " << outsideTotal
+            << " (" << enteredGlass << " hit the glass), inside exact " << insideExact << " / " << insideTotal
+            << " (" << trapped << " trapped by total internal reflection, skipped)\n";
+        assert(enteredGlass > 100);                                           // 유리를 지나는 레이가 충분히 있어야 의미 있음
+        assert(outsideExact >= outsideTotal * 0.99);
+        assert(insideExact >= insideTotal * 0.99);                            // 1/η² 빠지면 L_e, η 뒤집히면 L_e / η^4 → 실패
+    }
+    std::cout << "[pass] Path tracing with dielectric\n";
+}
+
+
 int main() {
     testVec3();
     testImageBasics();
@@ -3508,9 +3784,14 @@ int main() {
     testPowerHeuristic();
     testPathMIS();
     testRussianRoulette();
-    testReflect(); 
-    testSampleConductor(); 
+    testReflect();
+    testSampleConductor();
     testPathConductor();
+    testFresnelDielectric();
+    testRefract();
+    testSampleDielectric();
+    testCornellBoxWinding();
+    testPathDielectric();
 
     std::cout << "All unit tests passed.\n";
 

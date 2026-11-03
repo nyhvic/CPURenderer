@@ -162,9 +162,9 @@ static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, co
 
 		// BSDF sampling
 		Vec3 n = faceForward(rec.normal, r.direction); // p_{i+1}'s normal, same side as wo 
-		BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
+		BSDFSample s = sampleBSDF(m, n, wo, dot(rec.normal, wo) > 0, rng.nextDouble(), rng.nextDouble());
 		if (s.pdfSolidAngle <= 0)break;
-		beta = beta * s.f * (dot(n, s.wi) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
+		beta = beta * s.f * (std::abs(dot(n, s.wi)) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
 		if (isBlack(beta))break;
 		r = Ray(rec.hitPoint, s.wi);
 	}
@@ -221,7 +221,7 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 		if (!isDelta(m)) L += beta * estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, true); // \beta_i W_E(w_{i+1}) f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} / p_E(w_{i+1})
 
 		// BSDF sampling
-		BSDFSample s = sampleBSDF(m, n, wo, rng.nextDouble(), rng.nextDouble());
+		BSDFSample s = sampleBSDF(m, n, wo, dot(rec.normal, wo) > 0, rng.nextDouble(), rng.nextDouble());
 		if (s.pdfSolidAngle <= 0)break;
 		beta = beta * s.f * (std::abs(dot(n, s.wi)) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
 		if (isBlack(beta))break;

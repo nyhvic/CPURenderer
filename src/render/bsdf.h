@@ -16,11 +16,17 @@ struct BSDFSample {
 inline Color evalBSDF(const Material& m, const Vec3& n, const Vec3& wo, const Vec3& wi);
 inline double pdfBSDF(const Material& m, const Vec3& n, const Vec3& wo, const Vec3& wi);
 inline Vec3 reflect(const Vec3& wo, const Vec3& n);
+inline double fresnelDielectric(double cosI, double eta); 
+// returns F, Fresnel reflectance, 1 on total internal reflection
+// eta = eta_t / eta_i, cosI = dot(n, wo) > 0 , F in [0, 1], 1 on total internal reflection
+inline bool refract(const Vec3& wo, const Vec3& n, double eta, Vec3& wt); 
+// returns false if total internal reflection, 
+// wt = refracted direction(-n side)
 
-inline BSDFSample sampleBSDF(const Material& m, const Vec3& n, const Vec3& wo, double u1, double u2);
+inline BSDFSample sampleBSDF(const Material& m, const Vec3& n, const Vec3& wo, bool frontFace, double u1, double u2);
 inline BSDFSample sampleDiffuse(const Material& m, const Vec3& n, const Vec3& wo, double u1, double u2);
 inline BSDFSample sampleConductor(const Material& m, const Vec3& n, const Vec3& wo);
-inline BSDFSample sampleDielectric(const Material& m, const Vec3& n, const Vec3& wo, double u1, double u2);
+inline BSDFSample sampleDielectric(const Material& m, const Vec3& n, const Vec3& wo, bool frontFace, double u1);
 
 inline Color evalBSDF(const Material& m, const Vec3& n, const Vec3& wo, const Vec3& wi) {
 	// in diffuse
@@ -28,16 +34,16 @@ inline Color evalBSDF(const Material& m, const Vec3& n, const Vec3& wo, const Ve
 	if (isDelta(m))return Color(0.0);
 	if (dot(n, wo) <= 0 || dot(n, wi) <= 0)return Color(0, 0, 0);
 	return m.albedo / kPi;
-}
+}	
 
-inline BSDFSample sampleBSDF(const Material& m, const Vec3& n, const Vec3& wo, double u1, double u2) {
+inline BSDFSample sampleBSDF(const Material& m, const Vec3& n, const Vec3& wo, bool frontFace, double u1, double u2) {
 	switch (m.type) {
 	case MaterialType::Diffuse:
 		return sampleDiffuse(m, n, wo, u1, u2);
 	case MaterialType::Conductor:
 		return sampleConductor(m, n, wo);
 	case MaterialType::Dielectric:
-		return sampleDielectric(m, n, wo, u1, u2);
+		return sampleDielectric(m, n, wo, frontFace, u1);
 	}
 	return BSDFSample();
 }
@@ -70,9 +76,26 @@ inline BSDFSample sampleConductor(const Material& m, const Vec3& n, const Vec3& 
 	return s;
 }
 
-inline BSDFSample sampleDielectric(const Material& m, const Vec3& n, const Vec3& wo, double u1, double u2) {
+inline BSDFSample sampleDielectric(const Material& m, const Vec3& n, const Vec3& wo, bool frontFace, double u1) {
 	BSDFSample s;
-	return s; // TODO : implement dielectric sampling
+	double cosI = dot(n, wo);
+	if (cosI <= 0)return s;
+	double eta = frontFace ? m.ior : 1.0 / m.ior; // eta = eta_t / eta_i
+	double F = fresnelDielectric(cosI, eta);
+	if (u1 < F) {
+		s.wi = reflect(wo, n);
+		s.pdfSolidAngle = F;
+		s.f = Color(F / cosI);
+	}
+	else {
+		Vec3 wt;
+		if (!refract(wo, n, eta, wt))return s; // should not happen
+		s.wi = wt;
+		s.pdfSolidAngle = 1.0 - F;
+		s.f = Color((1.0 - F) / eta * eta * std::abs(dot(n, wt)));
+	}
+	s.isDelta = true;
+	return s;
 }
 
 inline double pdfBSDF(const Material& m, const Vec3& n, const Vec3& wo, const Vec3& wi) {
@@ -83,4 +106,26 @@ inline double pdfBSDF(const Material& m, const Vec3& n, const Vec3& wo, const Ve
 inline Vec3 reflect(const Vec3& wo, const Vec3& n) {
 	// reflectance direction, wi = wo - 2 * dot(wo,n) * n
 	return 2 * dot(n, wo) * n - wo;
+}
+
+inline double fresnelDielectric(double cosI, double eta) {
+	cosI = std::clamp(cosI, 0.0, 1.0); // cosI always >= 0
+	double sinT2 = (1.0 - cosI * cosI) / (eta * eta); // sin_i / sin_t = eta_t / eta_i = eta
+	if (sinT2 >= 1.0)return 1.0; // total internal reflection
+	double cosT = std::sqrt(1.0 - sinT2);
+
+	double rParl = (eta * cosI - cosT) / (eta * cosI + cosT);
+	double rPerp = (cosI - eta * cosT) / (cosI + eta * cosT);
+
+	double F = 0.5 * (rParl * rParl + rPerp * rPerp);
+	return F;
+}
+
+inline bool refract(const Vec3& wo, const Vec3& n, double eta, Vec3& wt) {
+	double cosI = std::clamp(dot(n, wo), 0.0, 1.0);
+	double sinT2 = eta * eta * (1.0 - cosI * cosI);
+	if (sinT2 >= 1.0)return false; // total internal reflection
+	double cosT = std::sqrt(1.0 - sinT2);
+	wt = -wo / eta + (cosI / eta - cosT) * n;
+	return true;
 }
