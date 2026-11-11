@@ -32,6 +32,8 @@ add_library(renderer_core STATIC
     src/geometry/mesh_gen.cpp
     src/accel/bvh.cpp
     src/scene/obj_loader.cpp
+    src/scene/mtl_loader.cpp
+    src/scene/scene_loader.cpp
     src/scene/scene.cpp
     src/render/integrator.cpp
     src/render/renderer.cpp

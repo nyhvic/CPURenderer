@@ -35,6 +35,8 @@
 #include"render/bsdf.h"
 #include"render/integrator.h"
 #include"math/frame.h"
+#include "scene/mtl_loader.h"
+#include "scene/scene_loader.h"
 
 // ---------------------------------------------------------------------------
 // 공통 상수
@@ -3637,7 +3639,7 @@ static void testCornellBoxWinding() {
         for (int k = 0; k < static_cast<int>(mesh.materialNames.size()); ++k)
             if (mesh.materialNames[k] == name) id = k;
         assert(id >= 0);
-
+            
         Vec3 center(0.0);
         int count = 0;
         for (size_t t = 0; t < mesh.triangles.size(); ++t) {
@@ -3752,6 +3754,201 @@ static void testPathDielectric() {
 }
 
 
+// ---------------------------------------------------------------------------
+// [Day 23] MTL loader / scene loader
+// ---------------------------------------------------------------------------
+
+// 테스트용 MTL 텍스트 → 재질 목록
+static bool loadMtlString(const std::string& text, std::vector<NamedMaterial>& out) {
+    std::istringstream in(text);
+    return loadMTL(in, out);
+}
+
+static const NamedMaterial* findNamed(const std::vector<NamedMaterial>& list, const std::string& name) {
+    for (const NamedMaterial& nm : list)
+        if (nm.name == name) return &nm;
+    return nullptr;
+}
+
+// 실제 Cornell MTL 형식 (들여쓰기, 값 뒤 주석, 여러 칸 공백, \r\n) / 종류 매핑 / 기본값 / 순서 / 무시 태그 / 실패 경우 / 파일
+static void testMTLLoader() {
+    // Cornell 형식: 들여쓰기, 값 뒤 주석, 여러 칸 공백, illum 2 인데 Ni 1.5 (→ Diffuse 여야 함)
+    {
+        const std::string text =
+            "# header comment\r\n"
+            "\r\n"
+            "newmtl leftWall\r\n"
+            "  Ns 10.0000\r\n"
+            "  Ni 1.5000\r\n"
+            "  illum 2\r\n"
+            "  Ka 0.63 0.065 0.05 # Red\r\n"
+            "  Kd 0.63 0.065 0.05\r\n"
+            "  Ks 0     0    0\r\n"
+            "  Ke 0 0 0\r\n"
+            "  \r\n"
+            "newmtl light\r\n"
+            "\tKd 0.78 0.78 0.78\r\n"
+            "\tKe 17 12 4\r\n";
+        std::vector<NamedMaterial> list;
+        assert(loadMtlString(text, list));
+        assert(list.size() == 2);
+        assert(list[0].name == "leftWall" && list[1].name == "light");          // 파일 순서
+        const Material& wall = list[0].material;
+        assert(wall.type == MaterialType::Diffuse);                              // Ni 가 있어도 illum 2 → Diffuse
+        assert(approx(wall.albedo, Color(0.63, 0.065, 0.05)));
+        assert(isBlack(wall.emission));
+        const Material& light = list[1].material;
+        assert(light.type == MaterialType::Diffuse);                             // illum 없음 → Diffuse
+        assert(approx(light.albedo, Color(0.78, 0.78, 0.78)));
+        assert(approx(light.emission, Color(17, 12, 4)));
+    }
+
+    // 종류 매핑: illum 3 → Conductor (albedo = Ks), illum 7 → Dielectric (ior = Ni), Ke 는 종류와 무관
+    {
+        const std::string text =
+            "newmtl mirror\nKd 0.1 0.2 0.3\nKs 0.9 0.8 0.7\nillum 3\n"
+            "newmtl glass\nillum 7\nNi 1.33\nKd 0.5 0.5 0.5\n"                    // illum 이 Kd 보다 먼저 와도 됨
+            "newmtl glowingMirror\nillum 3\nKs 1 1 1\nKe 2 3 4\n";
+        std::vector<NamedMaterial> list;
+        assert(loadMtlString(text, list));
+        assert(list.size() == 3);
+        const Material& mirror = findNamed(list, "mirror")->material;
+        assert(mirror.type == MaterialType::Conductor);
+        assert(approx(mirror.albedo, Color(0.9, 0.8, 0.7)));                     // Kd 가 아니라 Ks
+        const Material& glass = findNamed(list, "glass")->material;
+        assert(glass.type == MaterialType::Dielectric);
+        assert(approx(glass.ior, 1.33));
+        const Material& glowing = findNamed(list, "glowingMirror")->material;
+        assert(glowing.type == MaterialType::Conductor);
+        assert(approx(glowing.emission, Color(2, 3, 4)));
+    }
+
+    // 기본값: newmtl 만 있으면 Material 기본값과 같음 / 무시하는 태그 / 빈 입력
+    {
+        std::vector<NamedMaterial> list;
+        assert(loadMtlString("newmtl empty\nNs 96\nKa 1 1 1\nd 1.0\nTr 0\nmap_Kd texture file.png\nillum 2\n", list));
+        assert(list.size() == 1);
+        const Material defaults;
+        assert(list[0].material.type == defaults.type);
+        assert(approx(list[0].material.albedo, defaults.albedo));
+        assert(approx(list[0].material.emission, defaults.emission));
+
+        assert(loadMtlString("", list) && list.empty());
+        assert(loadMtlString("# only comments\n\n   \n", list) && list.empty());
+    }
+
+    // 실패: out 은 그대로 남아야 함
+    {
+        const char* bad[] = {
+            "Kd 1 1 1\nnewmtl a\n",                    // newmtl 전에 읽는 태그
+            "illum 2\nnewmtl a\n",
+            "Ni 1.5\nnewmtl a\n",
+            "newmtl\n",                                  // 이름 없음
+            "newmtl a b\n",                              // 이름 토큰 2개
+            "newmtl a\nnewmtl a\n",                      // 같은 이름 두 번
+            "newmtl a\nKd 1 1\n",                        // 색 값 2개
+            "newmtl a\nKd 1 1 1 1\n",                    // 색 값 4개
+            "newmtl a\nKe 1 -1 1\n",                     // 음수
+            "newmtl a\nKs 1 x 1\n",                      // 숫자 아님
+            "newmtl a\nillum 2.5\n",                     // 정수 아님
+            "newmtl a\nillum x\n",
+            "newmtl a\nillum 2 3\n",
+            "newmtl a\nNi 0\n",                          // 0 이하
+            "newmtl a\nNi -1.5\n",
+            "newmtl a\nNi 1.5 2\n",
+            "newmtl a\nillum 7\n",                       // 유리인데 Ni 없음
+        };
+        for (const char* text : bad) {
+            std::vector<NamedMaterial> list = { { "sentinel", Material{} } };
+            assert(!loadMtlString(text, list));
+            assert(list.size() == 1 && list[0].name == "sentinel");
+        }
+        // newmtl 전의 무시 태그는 괜찮음
+        std::vector<NamedMaterial> list;
+        assert(loadMtlString("Ns 10\nKa 1 1 1\nnewmtl a\n", list) && list.size() == 1);
+    }
+
+    // 실제 파일: 재질 8개, 전부 Diffuse, 광원 Ke = (17, 12, 4), 빨강·초록 벽 값
+    {
+        std::vector<NamedMaterial> list;
+        assert(loadMTL(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.mtl", list));
+        assert(list.size() == 8);
+        for (const NamedMaterial& nm : list) assert(nm.material.type == MaterialType::Diffuse);
+        assert(approx(findNamed(list, "light")->material.emission, Color(17, 12, 4)));
+        assert(approx(findNamed(list, "light")->material.albedo, Color(0.78, 0.78, 0.78)));
+        assert(approx(findNamed(list, "leftWall")->material.albedo, Color(0.63, 0.065, 0.05)));
+        assert(approx(findNamed(list, "rightWall")->material.albedo, Color(0.14, 0.45, 0.091)));
+        for (const char* white : { "floor", "ceiling", "backWall", "shortBox", "tallBox" }) {
+            assert(approx(findNamed(list, white)->material.albedo, Color(0.725, 0.71, 0.68)));
+            assert(isBlack(findNamed(list, white)->material.emission));
+        }
+
+        std::vector<NamedMaterial> untouched = { { "sentinel", Material{} } };
+        assert(!loadMTL(std::string(RENDERER_ASSET_DIR) + "/does_not_exist.mtl", untouched));
+        assert(untouched.size() == 1);
+    }
+
+    std::cout << "[pass] MTL loader\n";
+}
+
+static bool writeTextFile(const std::string& path, const std::string& text) {
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+    return static_cast<bool>(file);
+}
+
+// 재질 적용 (OBJ 이름 기준) / MTL 에만 있는 재질 무시 / OBJ 재질이 MTL 에 없으면 실패 + 씬 그대로 / 파일 없음 / Cornell
+static void testSceneLoader() {
+    const std::string objPath = outputPath("scene_loader_test.obj");
+    const std::string mtlPath = outputPath("scene_loader_test.mtl");
+    const std::string mtlMissing = outputPath("scene_loader_test_missing.mtl");
+    assert(writeTextFile(objPath,
+        "mtllib something_else.mtl\n"                                      // mtllib 은 무시 (경로는 직접 넘김)
+        "v 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\n"
+        "v 0 2 0\nv 1 2 0\nv 1 2 1\nv 0 2 1\n"
+        "usemtl floor\nf 1 4 3 2\n"                                         // y = 0 바닥, 법선 +y
+        "usemtl lamp\nf 5 6 7 8\n"));                                       // y = 2 광원, 법선 -y
+    assert(writeTextFile(mtlPath,
+        "newmtl unused\nKd 1 0 0\n"                                         // OBJ 에서 안 씀 → 무시
+        "newmtl lamp\nKd 0.5 0.5 0.5\nKe 3 2 1\n"
+        "newmtl floor\nillum 3\nKs 0.9 0.9 0.9\n"));
+    assert(writeTextFile(mtlMissing, "newmtl floor\nKd 0.5 0.5 0.5\n"));  // lamp 없음
+
+    Scene scene;
+    assert(loadScene(objPath, mtlPath, scene));
+    assert(scene.triangleCount() == 4);
+    assert(scene.materialCount() == 2);
+    const Material& floor = scene.material(materialIndexOf(scene, "floor"));
+    assert(floor.type == MaterialType::Conductor && approx(floor.albedo, Color(0.9, 0.9, 0.9)));
+    const Material& lamp = scene.material(materialIndexOf(scene, "lamp"));
+    assert(lamp.type == MaterialType::Diffuse && approx(lamp.emission, Color(3, 2, 1)));
+    assert(scene.lightCount() == 2);                                        // buildLights 까지 됨 (사각형 = 삼각형 2개)
+    assert(approx(scene.lightArea(), 1.0));
+
+    // 실패 경우: 씬은 이전 상태 그대로
+    assert(!loadScene(objPath, mtlMissing, scene));                          // OBJ 의 lamp 가 MTL 에 없음
+    assert(!loadScene(objPath, outputPath("no_such_file.mtl"), scene));
+    assert(!loadScene(outputPath("no_such_file.obj"), mtlPath, scene));
+    assert(scene.triangleCount() == 4 && scene.lightCount() == 2);
+    assert(approx(scene.material(materialIndexOf(scene, "lamp")).emission, Color(3, 2, 1)));
+
+    // 실제 Cornell box: 삼각형 36개, 재질 8개, 광원 삼각형 2개, 모두 Diffuse (Day 15 재질 표와 같은 값)
+    {
+        const std::string assets = RENDERER_ASSET_DIR;
+        Scene cornell;
+        assert(loadScene(assets + "/CornellBox-Original.obj", assets + "/CornellBox-Original.mtl", cornell));
+        assert(cornell.triangleCount() == 36);
+        assert(cornell.materialCount() == 8);
+        assert(cornell.lightCount() == 2);
+        for (int id = 0; id < cornell.materialCount(); ++id)
+            assert(cornell.material(id).type == MaterialType::Diffuse);
+        assert(approx(cornell.material(materialIndexOf(cornell, "light")).emission, Color(17, 12, 4)));
+        assert(approx(cornell.material(materialIndexOf(cornell, "tallBox")).albedo, Color(0.725, 0.71, 0.68)));
+    }
+
+    std::cout << "[pass] scene loader\n";
+}
+
 int main() {
     testVec3();
     testImageBasics();
@@ -3792,6 +3989,8 @@ int main() {
     testSampleDielectric();
     testCornellBoxWinding();
     testPathDielectric();
+    testMTLLoader();
+    testSceneLoader();
 
     std::cout << "All unit tests passed.\n";
 
