@@ -92,7 +92,7 @@ inline BSDFSample sampleDielectric(const Material& m, const Vec3& n, const Vec3&
 		if (!refract(wo, n, eta, wt))return s; // should not happen
 		s.wi = wt;
 		s.pdfSolidAngle = 1.0 - F;
-		s.f = Color((1.0 - F) / eta * eta * std::abs(dot(n, wt)));
+		s.f = Color((1.0 - F) / (eta * eta * std::abs(dot(n, wt))));
 	}
 	s.isDelta = true;
 	return s;
@@ -123,7 +123,7 @@ inline double fresnelDielectric(double cosI, double eta) {
 
 inline bool refract(const Vec3& wo, const Vec3& n, double eta, Vec3& wt) {
 	double cosI = std::clamp(dot(n, wo), 0.0, 1.0);
-	double sinT2 = eta * eta * (1.0 - cosI * cosI);
+	double sinT2 = (1.0 - cosI * cosI) / (eta * eta);
 	if (sinT2 >= 1.0)return false; // total internal reflection
 	double cosT = std::sqrt(1.0 - sinT2);
 	wt = -wo / eta + (cosI / eta - cosT) * n;
