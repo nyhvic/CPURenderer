@@ -21,7 +21,7 @@ struct Triangle {
 		Vec3 edge2 = v2 - v0;
 		Vec3 pvec = cross(ray.direction, edge2);
 		double det = dot(edge1, pvec);
-		if (abs(det) < epsilon) return false; // parallel 
+		if (std::abs(det) < epsilon) return false; // parallel 
 		double invDet = 1.0 / det;
 		Vec3 tvec = ray.origin - v0;
 		double u = dot(tvec, pvec) * invDet;
