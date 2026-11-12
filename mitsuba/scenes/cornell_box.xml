@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Cornell box reference scene for CPURenderer (Mitsuba 3, variant scalar_rgb)
+    Cornell box reference scene for CPURenderer (Mitsuba 3, RGB variant: cuda_ad_rgb or scalar_rgb)
 
-    Same scene as src/main.cpp (loadCornellBox + camera constants):
+    Same scene as the CPU renderer:
       - geometry  : assets/CornellBox-Original.obj, split per material by split_obj.py → ../meshes/
-      - materials : kCornellMaterials (MTL Kd → reflectance, Ke → area emitter radiance)
-      - camera    : kCameraFrom / kCameraAt / kCameraUp, kVFovDegrees (vertical), 800 x 450
+      - materials : assets/CornellBox-*.mtl (Kd → reflectance, Ke → area emitter radiance,
+                    illum 3 → conductor with Ks, illum 7 → dielectric with Ni)
+      - camera    : (0, 1, 3.5) → (0, 1, 0), up +y, vertical fov 45, 800 x 450
 
     Setting correspondence (ours → Mitsuba):
       - maxDepth D              → max_depth = D + 1   (Mitsuba counts the camera segment)
@@ -16,9 +17,14 @@
       - PCG32 per pixel         → independent sampler (statistical comparison, not per pixel)
       - emitter: one-sided, front face = triangle winding (same as ours)
       - light also reflects     → diffuse BSDF on the light shape (albedo 0.78)
+      - glass                   → int_ior / ext_ior given explicitly (Mitsuba defaults are BK7 1.5046 / air 1.000277)
+
+    Scene variants (same OBJ, different MTL) via parameters:
+      tallbox_bsdf  = white | mirror      (CornellBox-Mirror.mtl, CornellBox-MirrorGlass.mtl)
+      shortbox_bsdf = white | glass       (CornellBox-Glass.mtl,  CornellBox-MirrorGlass.mtl)
 
     Parameters can be overridden from render.py / command line:
-      mitsuba -D spp=4096 -D max_depth=9 cornell_box.xml
+      mitsuba -D spp=4096 -D max_depth=9 -D tallbox_bsdf=mirror cornell_box.xml
 -->
 <scene version="3.0.0">
     <default name="spp" value="64"/>
@@ -26,6 +32,8 @@
     <default name="rr_depth" value="5"/>
     <default name="width" value="800"/>
     <default name="height" value="450"/>
+    <default name="tallbox_bsdf" value="white"/>
+    <default name="shortbox_bsdf" value="white"/>
 
     <!-- ===== integrator ===== -->
     <integrator type="path">
@@ -33,7 +41,7 @@
         <integer name="rr_depth" value="$rr_depth"/>
     </integrator>
 
-    <!-- ===== camera (main.cpp: kCameraFrom, kCameraAt, kCameraUp, kVFovDegrees) ===== -->
+    <!-- ===== camera ===== -->
     <sensor type="perspective">
         <float name="fov" value="45"/>
         <string name="fov_axis" value="y"/>
@@ -55,18 +63,26 @@
         </film>
     </sensor>
 
-    <!-- ===== materials (main.cpp: kCornellMaterials) ===== -->
+    <!-- ===== materials (assets/CornellBox-*.mtl) ===== -->
     <bsdf type="diffuse" id="leftWall">
         <rgb name="reflectance" value="0.63, 0.065, 0.05"/>
     </bsdf>
     <bsdf type="diffuse" id="rightWall">
         <rgb name="reflectance" value="0.14, 0.45, 0.091"/>
     </bsdf>
-    <bsdf type="diffuse" id="white">          <!-- floor, ceiling, backWall, shortBox, tallBox -->
+    <bsdf type="diffuse" id="white">          <!-- floor, ceiling, backWall, (shortBox, tallBox) -->
         <rgb name="reflectance" value="0.725, 0.71, 0.68"/>
     </bsdf>
     <bsdf type="diffuse" id="light">
         <rgb name="reflectance" value="0.78, 0.78, 0.78"/>
+    </bsdf>
+    <bsdf type="conductor" id="mirror">       <!-- illum 3, Ks 0.9: perfect mirror -->
+        <string name="material" value="none"/>
+        <rgb name="specular_reflectance" value="0.9, 0.9, 0.9"/>
+    </bsdf>
+    <bsdf type="dielectric" id="glass">       <!-- illum 7, Ni 1.5 -->
+        <float name="int_ior" value="1.5"/>
+        <float name="ext_ior" value="1.0"/>
     </bsdf>
 
     <!-- ===== shapes (../meshes from split_obj.py) ===== -->
@@ -98,12 +114,12 @@
     <shape type="obj">
         <string name="filename" value="../meshes/cornell_shortBox.obj"/>
         <boolean name="face_normals" value="true"/>
-        <ref id="white"/>
+        <ref id="$shortbox_bsdf"/>
     </shape>
     <shape type="obj">
         <string name="filename" value="../meshes/cornell_tallBox.obj"/>
         <boolean name="face_normals" value="true"/>
-        <ref id="white"/>
+        <ref id="$tallbox_bsdf"/>
     </shape>
 
     <!-- light: emits (one-sided, front = winding) and also reflects -->

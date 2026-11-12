@@ -5,14 +5,14 @@ Usage (from the mitsuba/ folder):
     python compare.py ours.pfm ref.pfm --diff output/diff.png --label "Path d8 rr5, 256 spp" --ref-label "d9 4096 spp"
 
 Metrics:
-    mean ratio   per channel, whole image          → overall energy bias (units, materials)
-    RMSE         sqrt(mean((o - r)^2)), masked       → noise + bias
+    mean ratio   per channel, whole image            → overall energy bias (units, materials)
+    RMSE         sqrt(mean((o - r)^2)), masked         → noise + bias
     relMSE       mean((o - r)^2 / (r^2 + eps)), masked → relative error, dark areas count too
-    blocks       b x b block means of intensity      → local bias (noise averages out, bias stays)
-    flip check   RMSE of mirrored / upside-down ours → image orientation mistakes
+    blocks       b x b block means of intensity        → local bias (noise averages out, bias stays)
+    flip check   RMSE of 8px block averages: as is / mirrored / upside down → image orientation mistakes
 
 Mask: pixels whose reference intensity >= --mask-max (emitters) plus a --mask-dilate px ring around them are excluded
-      from RMSE / relMSE / flip check. Partially covered edge pixels (17 vs ~0.06) have huge jitter variance:
+      from RMSE / relMSE. Partially covered edge pixels (17 vs ~0.06) have huge jitter variance:
       in a direct-lighting 256 spp render, 0.05% of the pixels carried ~30% of the squared error.
 Intensity = plain channel mean (not luminance; luminance is defined later with a cited source).
 
@@ -81,8 +81,7 @@ def dilate(mask, radius):
 
 
 def emitter_mask(ref, mask_max=1.0, mask_dilate=2):
-    """True = pixel used for RMSE / relMSE. Emitters (ref >= mask_max) and a ring of `mask_dilate` px around them
-    are excluded: partially covered edge pixels have huge jitter variance (17 vs ~0.06) and would dominate RMSE."""
+    """True = pixel used for RMSE / relMSE. Emitters (ref >= mask_max) and a ring of `mask_dilate` px are excluded."""
     return ~dilate(intensity(ref) >= mask_max, mask_dilate)
 
 
@@ -95,21 +94,40 @@ def metrics(ours, ref, mask):
         "mean_ratio": ours.mean(axis=(0, 1)) / ref.mean(axis=(0, 1)),
         "rmse": rmse(ours, ref, mask),
         "relmse": float(((ours - ref) ** 2 / (ref ** 2 + kRelMSEEpsilon))[mask].mean()),
-        "rmse_mirror_lr": rmse(ours[:, ::-1], ref, mask),
-        "rmse_flip_ud": rmse(ours[::-1], ref, mask),
+        **flip_check(ours, ref),
     }
 
 
-def block_stats(ours, ref, block, low=0.01, high=1.0):
-    """Relative difference of b x b block mean intensities, blocks with low < ref < high only."""
-    h, w = ref.shape[0] // block * block, ref.shape[1] // block * block
+def _downsample(image, block):
+    h, w = image.shape[0] // block * block, image.shape[1] // block * block
+    return image[:h, :w].reshape(h // block, block, w // block, block, -1).mean(axis=(1, 3))
 
-    def block_means(image):
-        return intensity(image[:h, :w]).reshape(h // block, block, w // block, block).mean(axis=(1, 3))
 
-    o, r = block_means(ours), block_means(ref)
+def flip_check(ours, ref, block=8):
+    """RMSE of block-averaged images: as is / mirrored / upside down. Block averaging removes most pixel noise,
+    so a correct orientation stays clearly better even with caustic fireflies."""
+    o, r = _downsample(ours, block), _downsample(ref, block)
+    err = lambda a: float(np.sqrt(((a - r) ** 2).mean()))
+    return {"flip_rmse": err(o), "rmse_mirror_lr": err(o[:, ::-1]), "rmse_flip_ud": err(o[::-1])}
+
+
+def _block_means(image, block):
+    h, w = image.shape[0] // block * block, image.shape[1] // block * block
+    return intensity(image[:h, :w]).reshape(h // block, block, w // block, block).mean(axis=(1, 3))
+
+
+def block_rel_map(ours, ref, block, low=0.01, high=1.0):
+    """(H/b, W/b) map of relative block differences (ours - ref) / ref, NaN where the block is not valid."""
+    o, r = _block_means(ours, block), _block_means(ref, block)
+    rel = np.full(r.shape, np.nan)
     valid = (r > low) & (r < high)                     # skip black background and emitter blocks
-    rel = (o[valid] - r[valid]) / r[valid]
+    rel[valid] = (o[valid] - r[valid]) / r[valid]
+    return rel
+
+
+def block_stats(ours, ref, block, low=0.01, high=1.0):
+    rel = block_rel_map(ours, ref, block, low, high)
+    rel = rel[np.isfinite(rel)]
     if rel.size == 0:
         return None
     return {
@@ -119,20 +137,6 @@ def block_stats(ours, ref, block, low=0.01, high=1.0):
         "p95": float(np.percentile(np.abs(rel), 95)),
         "max": float(np.abs(rel).max()),
     }
-
-
-def block_rel_map(ours, ref, block, low=0.01, high=1.0):
-    """(H/b, W/b) map of relative block differences (ours - ref) / ref, NaN where the block is not valid."""
-    h, w = ref.shape[0] // block * block, ref.shape[1] // block * block
-
-    def block_means(image):
-        return intensity(image[:h, :w]).reshape(h // block, block, w // block, block).mean(axis=(1, 3))
-
-    o, r = block_means(ours), block_means(ref)
-    rel = np.full(r.shape, np.nan)
-    valid = (r > low) & (r < high)
-    rel[valid] = (o[valid] - r[valid]) / r[valid]
-    return rel
 
 
 def diff_rgb(ours, ref, scale):
@@ -171,17 +175,17 @@ def print_report(result):
     ratio = result["mean_ratio"]
     b = result["blocks"]
     print(f"masked out (emitter + ring) : {result['masked_out']} px")
-    print(f"mean ratio (ours / ref)    : R {ratio[0]:.5f}  G {ratio[1]:.5f}  B {ratio[2]:.5f}")
-    print(f"RMSE                       : {result['rmse']:.6f}")
-    print(f"relMSE (eps {kRelMSEEpsilon:g})          : {result['relmse']:.6e}")
-    print(f"flip check RMSE            : mirrored {result['rmse_mirror_lr']:.5f}, "
-          f"upside down {result['rmse_flip_ud']:.5f} (should be much larger than RMSE)")
-    if min(result["rmse_mirror_lr"], result["rmse_flip_ud"]) < 2.0 * result["rmse"]:
+    print(f"mean ratio (ours / ref)     : R {ratio[0]:.5f}  G {ratio[1]:.5f}  B {ratio[2]:.5f}")
+    print(f"RMSE                        : {result['rmse']:.6f}")
+    print(f"relMSE (eps {kRelMSEEpsilon:g})           : {result['relmse']:.6e}")
+    print(f"flip check (8px blocks)     : as is {result['flip_rmse']:.5f}, mirrored {result['rmse_mirror_lr']:.5f}, "
+          f"upside down {result['rmse_flip_ud']:.5f} (flipped should be much larger)")
+    if min(result["rmse_mirror_lr"], result["rmse_flip_ud"]) < 2.0 * result["flip_rmse"]:
         print("  WARNING: a flipped image matches almost as well — check image orientation")
     if b is None:
-        print(f"blocks ({result['block_size']}px)                : no valid blocks")
+        print(f"blocks ({result['block_size']}px)                 : no valid blocks")
     else:
-        print(f"blocks ({result['block_size']}px, {b['count']} valid)  : signed mean {b['mean'] * 100:+.3f}%, "
+        print(f"blocks ({result['block_size']}px, {b['count']} valid)   : signed mean {b['mean'] * 100:+.3f}%, "
               f"|rel| median {b['median'] * 100:.3f}%, p95 {b['p95'] * 100:.3f}%, max {b['max'] * 100:.3f}%")
 
 
@@ -189,7 +193,7 @@ kTableHeader = "| Date | Commit | Ours | Reference | Mean ratio | RMSE | relMSE 
 
 
 def table_row(result, label="", ref_label="", note=""):
-    """One row for docs/performance.md, "Reference comparison" section (Commit left empty)."""
+    """One row for docs/performance.md, "Reference Compare" section (Commit left empty)."""
     b = result["blocks"]
     blocks = "- | -" if b is None else f"{b['median'] * 100:.2f} % | {b['max'] * 100:.2f} %"
     return (f"| {datetime.date.today().isoformat()} |  | {label} | {ref_label} | {float(result['mean_ratio'].mean()):.4f} | "
@@ -223,7 +227,7 @@ def main():
     print_report(result)
     if args.diff:
         save_diff(ours, ref, args.diff, args.diff_scale)
-        print(f"diff image                 : {args.diff} (red = ours brighter, blue = darker, "
+        print(f"diff image                  : {args.diff} (red = ours brighter, blue = darker, "
               f"full color at {args.diff_scale:g})")
 
     print()

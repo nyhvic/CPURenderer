@@ -54,8 +54,8 @@ int main() {
     {   // scene loading block
         ScopedTimer timer("Load scene");    // OBJ + MTL + BVH build + lights
         const std::string assets = RENDERER_ASSET_DIR;
-		const std::string sceneName = "/CornellBox-Original";
-        if (!loadScene(assets + sceneName + ".obj", assets + sceneName + ".mtl", scene)) return 1;
+		const std::string sceneName = "/CornellBox-MirrorGlass";
+        if (!loadScene(assets + "/CornellBox-Original.obj", assets + sceneName + ".mtl", scene)) return 1;
     }
 
     std::cout << "Triangles : " << scene.triangleCount() << "\nMaterials : ";
@@ -72,7 +72,7 @@ int main() {
     }
 
     bool ok = savePPM(image, "render.ppm");
-    ok &= savePFM(image, "render.pfm");
+    ok &= savePFM(image, "day23_mirrorglass_d8_256spp.pfm");
 
     return ok ? 0 : 1;
 }

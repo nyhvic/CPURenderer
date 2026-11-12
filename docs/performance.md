@@ -34,5 +34,10 @@ mitsuba 3.8.0, same scene, 4096spp
 
 | Date | Commit | Ours | Reference | Mean ratio | RMSE | relMSE | Block median | Block max | Note |
 |---|---|---|---|---|---|---|---|---|---|
-| 2026-10-31 |  | Path d1, 256 spp | d2 4096 spp, cuda_ad_rgb | 0.9999 | 0.00085 | 2.976e-05 | 0.04 % | 0.92 % |  |
-| 2026-10-31 |  | Path d8 rr5, 256 spp | d9 4096 spp, cuda_ad_rgb | 1.0002 | 0.00295 | 3.974e-04 | 0.12 % | 1.13 % |  |
+| 2026-10-31 | feat(mitsuba): changed reference comparison tools and addnotebook(day20) | Path d1, 256 spp | d2 4096 spp, cuda_ad_rgb | 0.9999 | 0.00085 | 2.976e-05 | 0.04 % | 0.92 % |  |
+| 2026-10-31 | feat(mitsuba): changed reference comparison tools and addnotebook(day20) | Path d8 rr5, 256 spp | d9 4096 spp, cuda_ad_rgb | 1.0002 | 0.00295 | 3.974e-04 | 0.12 % | 1.13 % |  |
+| 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Path d1, 256 spp | original d2 4096 spp, scalar_rgb | 0.9999 | 0.00071 | 2.898e-05 | 0.04 % | 0.91 % |  |
+| 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Path d8 rr5, 256 spp | original d9 4096 spp, scalar_rgb | 1.0003 | 0.00285 | 3.907e-04 | 0.13 % | 1.09 % |  |
+| 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Mirror, Path d8 rr5, 256 spp | mirror d9 4096 spp, scalar_rgb | 1.0002 | 0.01260 | 5.024e-03 | 0.48 % | 5.42 % |  |
+| 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Glass, Path d8 rr5, 256 spp | glass d9 4096 spp, scalar_rgb | 1.0001 | 0.01074 | 5.613e-03 | 0.45 % | 7.83 % |  |
+| 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Mirror+Glass, Path d8 rr5, 256 spp | mirrorglass d9 4096 spp, scalar_rgb | 1.0000 | 0.01658 | 1.035e-02 | 0.72 % | 8.05 % |  |
