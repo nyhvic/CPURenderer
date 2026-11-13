@@ -3950,6 +3950,12 @@ static void testSceneLoader() {
 }
 
 int main() {
+
+#ifdef NDEBUG
+	std::cerr << "Unit tests must be run in debug mode. \n";
+    return 1;
+#endif
+
     testVec3();
     testImageBasics();
     testRay();

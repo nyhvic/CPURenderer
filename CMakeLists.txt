@@ -23,9 +23,17 @@ function(set_project_warnings target)
     endif()
 endfunction()
 
+# ---- Project folders (app and tests only; renderer_core knows no paths) ----
+# Output images go to <project root>/output instead of the build folder.
+set(RENDERER_PATH_DEFINITIONS
+    RENDERER_OUTPUT_DIR="${CMAKE_SOURCE_DIR}/output"
+    RENDERER_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets"
+)
+
 # ===========================================================================
-# renderer_core — shared code used by both the renderer and the tests.
-# Add every new .cpp (e.g. bvh.cpp) here. Header-only files need no entry.
+# renderer_core — the renderer itself (math, BVH, scene, BSDF, integrator, render loop).
+# Add every new .cpp here. Header-only files need no entry.
+# No file paths, no console output policy: those belong to app/.
 # ===========================================================================
 add_library(renderer_core STATIC
     src/image/image.cpp
@@ -42,29 +50,39 @@ add_library(renderer_core STATIC
 # PUBLIC: propagated to every target that links renderer_core.
 # Lets you write #include "math/vec3.h" relative to src/.
 target_include_directories(renderer_core PUBLIC src)
-
-# Output images go to <project root>/output instead of the build folder.
-target_compile_definitions(renderer_core PUBLIC
-    RENDERER_OUTPUT_DIR="${CMAKE_SOURCE_DIR}/output"
-    RENDERER_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets"
-)
-
 set_project_warnings(renderer_core)
 
 # ===========================================================================
-# renderer — the actual render program
+# renderer_app_common — shared by the executables (cli now, viewer on Day 25):
+# scene presets, camera presets, image output
+# ===========================================================================
+add_library(renderer_app_common STATIC
+    app/common/scene_presets.cpp
+    app/common/output.cpp
+)
+
+# #include "common/scene_presets.h" relative to app/
+target_include_directories(renderer_app_common PUBLIC app)
+target_link_libraries(renderer_app_common PUBLIC renderer_core)
+target_compile_definitions(renderer_app_common PUBLIC ${RENDERER_PATH_DEFINITIONS})
+set_project_warnings(renderer_app_common)
+
+# ===========================================================================
+# renderer — command line render program
 # ===========================================================================
 add_executable(renderer
-    src/main.cpp
+    app/cli/main.cpp
 )
-target_link_libraries(renderer PRIVATE renderer_core)
+target_link_libraries(renderer PRIVATE renderer_app_common)
 set_project_warnings(renderer)
 
 # ===========================================================================
 # renderer_tests — unit tests (assert-based: run in Debug)
+# Links renderer_core only; the folders are given directly (scene loader / PFM tests).
 # ===========================================================================
 add_executable(renderer_tests
     tests/test_main.cpp
 )
 target_link_libraries(renderer_tests PRIVATE renderer_core)
+target_compile_definitions(renderer_tests PRIVATE ${RENDERER_PATH_DEFINITIONS})
 set_project_warnings(renderer_tests)
