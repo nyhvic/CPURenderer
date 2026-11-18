@@ -7,13 +7,13 @@
 class Image {
 	int mWidth;
 	int mHeight;
-	std::vector<Color> pixels;
+	std::vector<Color> mPixels;
 public:
 	Image(int width, int height) {
 		assert(width > 0 && height > 0);
 		this->mWidth = width;
 		this->mHeight = height;
-		pixels.resize(width * height);
+		mPixels.resize(width * height);
 	}
 
 	int getWidth() const { return mWidth; }
@@ -21,11 +21,11 @@ public:
 
 	const Color& at(int x, int y) const { 
 		assert(x >= 0 && x < mWidth && y >= 0 && y < mHeight);
-		return pixels[y * mWidth + x]; 
+		return mPixels[y * mWidth + x]; 
 	}
 	Color& at(int x, int y) { 
 		assert(x >= 0 && x < mWidth && y >= 0 && y < mHeight);
-		return pixels[y * mWidth + x]; 
+		return mPixels[y * mWidth + x];
 	}
 };
 

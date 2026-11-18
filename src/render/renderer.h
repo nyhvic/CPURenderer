@@ -14,4 +14,24 @@ struct RendererSettings {
 	IntegratorSettings integrator;
 };
 
+class ProgressiveRenderer {
+	const Scene& mScene; // must not be destroyed before the renderer
+	Camera mCamera;
+	RendererSettings mSettings;
+
+	std::vector<Color> mSums;
+	std::vector<PCG32> mRngs;
+	int mSamples = 0;
+
+	void addRows(int spp, std::atomic<int>& nextRow); // addSamples() calls this
+	void initBuffers(); // called by constructor and reset()
+
+public:
+	ProgressiveRenderer(const Scene& scene, const Camera& camera, const RendererSettings& settings);
+	void addSamples(int spp);
+	int sampleCount()const;
+	Image image()const;
+	void reset();
+};
+
 Image render(const Scene& scene, const Camera& camera, const RendererSettings& settings);

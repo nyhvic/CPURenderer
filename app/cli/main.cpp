@@ -127,9 +127,12 @@ int main(int argc, char** argv) {
 
 	Camera camera = makeCamera(*scenePreset, settings.width, settings.height);
 
+	//ProgressiveRenderer renderer(scene, camera, settings);
+
 	Image image(1, 1);
 	{   // render block
 		ScopedTimer timer("Render");
+		//renderer.addSamples(settings.samplesPerPixel);
 		image = render(scene, camera, settings);
 	}
 
