@@ -7,13 +7,13 @@
 #include"scene/light.h"
 
 class Scene {
-	BVH bvh; // indices are realigned by bvh build
-	std::vector<int> materialIDs; // same as original mesh's indices
-	std::vector<std::string> materialNames;
-	std::vector<Material> materials; // same length as materialNames
-	std::vector<AreaLight> lights;
-	std::vector<double> lightCDF; // lightCdf[i] = (area_0 + ... + area_i) / totalLightArea
-	double totalLightArea = 0.0;
+	BVH mBvh; // indices are realigned by bvh build
+	std::vector<int> mMaterialIDs; // same as original mesh's indices
+	std::vector<std::string> mMaterialNames;
+	std::vector<Material> mMaterials; // same length as materialNames
+	std::vector<AreaLight> mLights;
+	std::vector<double> mLightCDF; // lightCdf[i] = (area_0 + ... + area_i) / totalLightArea
+	double mTotalLightArea = 0.0;
 
 
 public:

@@ -5,27 +5,27 @@
 #include "math/vec3.h"
 
 class Image {
-	int width;
-	int height;
+	int mWidth;
+	int mHeight;
 	std::vector<Color> pixels;
 public:
 	Image(int width, int height) {
 		assert(width > 0 && height > 0);
-		this->width = width;
-		this->height = height;
+		this->mWidth = width;
+		this->mHeight = height;
 		pixels.resize(width * height);
 	}
 
-	int getWidth() const { return width; }
-	int getHeight() const { return height; }
+	int getWidth() const { return mWidth; }
+	int getHeight() const { return mHeight; }
 
 	const Color& at(int x, int y) const { 
-		assert(x >= 0 && x < width && y >= 0 && y < height);
-		return pixels[y * width + x]; 
+		assert(x >= 0 && x < mWidth && y >= 0 && y < mHeight);
+		return pixels[y * mWidth + x]; 
 	}
 	Color& at(int x, int y) { 
-		assert(x >= 0 && x < width && y >= 0 && y < height);
-		return pixels[y * width + x]; 
+		assert(x >= 0 && x < mWidth && y >= 0 && y < mHeight);
+		return pixels[y * mWidth + x]; 
 	}
 };
 

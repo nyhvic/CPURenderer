@@ -18,9 +18,9 @@ struct BVHNode {
 };
 
 class BVH {
-	std::vector<BVHNode> nodes; 
-	std::vector<Triangle> triangles;
-	std::vector<int> primIndices;
+	std::vector<BVHNode> mNodes; 
+	std::vector<Triangle> mTriangles;
+	std::vector<int> mPrimIndices;
 
 	void buildNode(int nodeIndex, int start, int end, const std::vector<AABB>& primBounds, const std::vector<Point3>& primCentroids);
 
@@ -30,9 +30,9 @@ public:
 	bool intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const;
 	bool occluded(const Ray& ray, double tMin, double tMax) const;
 
-	int nodeCount() const { return static_cast<int>(nodes.size()); }
-	int triangleCount() const { return static_cast<int>(triangles.size()); }
-	const std::vector<BVHNode>& getNodes() const { return nodes; }
-	const std::vector<Triangle>& getTriangles() const { return triangles; }
-	const std::vector<int>& getPrimIndices() const { return primIndices; }
+	int nodeCount() const { return static_cast<int>(mNodes.size()); }
+	int triangleCount() const { return static_cast<int>(mTriangles.size()); }
+	const std::vector<BVHNode>& getNodes() const { return mNodes; }
+	const std::vector<Triangle>& getTriangles() const { return mTriangles; }
+	const std::vector<int>& getPrimIndices() const { return mPrimIndices; }
 };

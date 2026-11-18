@@ -5,16 +5,16 @@
 #include<cassert>
 
 void BVH::build(const std::vector<Triangle>& input) {
-	nodes.clear();
-	triangles.clear();
-	primIndices.clear();
+	mNodes.clear();
+	mTriangles.clear();
+	mPrimIndices.clear();
 
 	int n = static_cast<int>(input.size());
 
 	if (n==0) return;
 
-	primIndices.resize(n);
-	std::iota(primIndices.begin(), primIndices.end(), 0	);
+	mPrimIndices.resize(n);
+	std::iota(mPrimIndices.begin(), mPrimIndices.end(), 0	);
 
 	std::vector<AABB> primBounds(n);
 	std::vector<Point3> primCentroids(n);
@@ -24,65 +24,65 @@ void BVH::build(const std::vector<Triangle>& input) {
 		primCentroids[i] = input[i].centroid();
 	}
 
-	nodes.reserve(2 * n);
-	triangles.reserve(n);
+	mNodes.reserve(2 * n);
+	mTriangles.reserve(n);
 
-	nodes.push_back(BVHNode()); // root node
+	mNodes.push_back(BVHNode()); // root node
 
 	buildNode(0, 0, n, primBounds, primCentroids);
 
 	for (int i = 0; i < n; ++i) {
-		triangles.push_back(input[primIndices[i]]);
+		mTriangles.push_back(input[mPrimIndices[i]]);
 	}
 
-	assert(nodes.size() <= 2 * n - 1);
+	assert(mNodes.size() <= 2 * n - 1);
 }
 
 void BVH::buildNode(int nodeIndex, int start, int end, const std::vector<AABB>& primBounds, const std::vector<Point3>& primCentroids) {
 	AABB nodeBounds;
 	for (int i = start; i < end; ++i) {
-		nodeBounds.expand(primBounds[primIndices[i]]);
+		nodeBounds.expand(primBounds[mPrimIndices[i]]);
 	}
-	nodes[nodeIndex].bounds = nodeBounds;
+	mNodes[nodeIndex].bounds = nodeBounds;
 
 	int count = end - start;
 	if (count <= kMaxPrimsInLeaf) {
-		nodes[nodeIndex].firstPrim = start;
-		nodes[nodeIndex].primCount = count;
+		mNodes[nodeIndex].firstPrim = start;
+		mNodes[nodeIndex].primCount = count;
 		return;
 	}
 
 	AABB centroidBounds;
 	for (int i = start; i < end; ++i) {
-		centroidBounds.expand(primCentroids[primIndices[i]]);
+		centroidBounds.expand(primCentroids[mPrimIndices[i]]);
 	}
 	int axis = centroidBounds.longestAxis();
-	nodes[nodeIndex].splitAxis = axis;
+	mNodes[nodeIndex].splitAxis = axis;
 
 	if (centroidBounds.extent()[axis] == 0) {
 		// All centroids are the same along this axis, create a leaf node
-		nodes[nodeIndex].firstPrim = start;
-		nodes[nodeIndex].primCount = count;
+		mNodes[nodeIndex].firstPrim = start;
+		mNodes[nodeIndex].primCount = count;
 		return;
 	}
 
 	int mid = start + count / 2;
-	std::nth_element(primIndices.begin() + start, primIndices.begin() + mid, primIndices.begin() + end,
+	std::nth_element(mPrimIndices.begin() + start, mPrimIndices.begin() + mid, mPrimIndices.begin() + end,
 		[&primCentroids, axis](int a, int b) {
 			return primCentroids[a][axis] < primCentroids[b][axis];
 		}); // partitioning
 
-	int leftChild = static_cast<int>(nodes.size());
-	nodes[nodeIndex].leftChild = leftChild;
-	nodes.push_back(BVHNode()); // left child
-	nodes.push_back(BVHNode()); // right child
+	int leftChild = static_cast<int>(mNodes.size());
+	mNodes[nodeIndex].leftChild = leftChild;
+	mNodes.push_back(BVHNode()); // left child
+	mNodes.push_back(BVHNode()); // right child
 
 	buildNode(leftChild, start, mid, primBounds, primCentroids);
 	buildNode(leftChild + 1, mid, end, primBounds, primCentroids);
 }
 
 bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const {
-	if (nodes.empty()) return false;
+	if (mNodes.empty()) return false;
 
 	Vec3 invDir(1.0 / ray.direction.x, 1.0 / ray.direction.y, 1.0 / ray.direction.z);
 	int dirIsNeg[3] = { invDir.x < 0, invDir.y < 0, invDir.z < 0 };
@@ -96,12 +96,12 @@ bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) co
 
 	while (stackSize > 0) {
 		int nodeIndex = stack[--stackSize];
-		const BVHNode& node = nodes[nodeIndex];
+		const BVHNode& node = mNodes[nodeIndex];
 		if (!node.bounds.intersect(ray, invDir, tMin, closestT)) continue;
 		if (node.isLeaf()) {
 			for (int i = 0; i < node.primCount; ++i) {
-				int primIndex = primIndices[node.firstPrim + i];
-				if (triangles[node.firstPrim+i].intersect(ray, tMin, closestT, rec)) {
+				int primIndex = mPrimIndices[node.firstPrim + i];
+				if (mTriangles[node.firstPrim+i].intersect(ray, tMin, closestT, rec)) {
 					hit = true;
 					closestT = rec.t;
 					rec.primIndex = node.firstPrim + i;
@@ -119,7 +119,7 @@ bool BVH::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) co
 }
 
 bool BVH::occluded(const Ray& ray, double tMin, double tMax)const {
-	if (nodes.empty()) return false;
+	if (mNodes.empty()) return false;
 
 	Vec3 invDir(1.0 / ray.direction.x, 1.0 / ray.direction.y, 1.0 / ray.direction.z);
 	int dirIsNeg[3] = { invDir.x < 0, invDir.y < 0, invDir.z < 0 };
@@ -131,12 +131,12 @@ bool BVH::occluded(const Ray& ray, double tMin, double tMax)const {
 
 	while (stackSize > 0) {
 		int nodeIndex = stack[--stackSize];
-		const BVHNode& node = nodes[nodeIndex];
+		const BVHNode& node = mNodes[nodeIndex];
 		if (!node.bounds.intersect(ray, invDir, tMin, tMax)) continue;
 		if (node.isLeaf()) {
 			for (int i = 0; i < node.primCount; ++i) {
-				int primIndex = primIndices[node.firstPrim + i];
-				if (triangles[node.firstPrim + i].intersect(ray, tMin, tMax, tmp)) {
+				int primIndex = mPrimIndices[node.firstPrim + i];
+				if (mTriangles[node.firstPrim + i].intersect(ray, tMin, tMax, tmp)) {
 					return true;
 				}
 			}

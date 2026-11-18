@@ -8,116 +8,116 @@ bool Scene::build(ObjMesh mesh) {
 	if (mesh.triangles.size() != mesh.materialIDs.size())return false;
 	for (int id : mesh.materialIDs)
 		if (id < 0 || id >= static_cast<int>(mesh.materialNames.size())) return false;
-	bvh.build(mesh.triangles);
-	materialIDs = std::move(mesh.materialIDs);
-	materialNames = std::move(mesh.materialNames);
-	materials.assign(materialNames.size(), Material{}); // temporal, be changed when mtl loading is done
+	mBvh.build(mesh.triangles);
+	mMaterialIDs = std::move(mesh.materialIDs);
+	mMaterialNames = std::move(mesh.materialNames);
+	mMaterials.assign(mMaterialNames.size(), Material{}); // temporal, be changed when mtl loading is done
 	return true;
 }
 
 bool Scene::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const {
-	return bvh.intersect(ray, tMin, tMax, rec);
+	return mBvh.intersect(ray, tMin, tMax, rec);
 }
 
 int Scene::materialID(const HitRecord& rec) const {
 	assert(rec.primIndex >= 0 && rec.primIndex < triangleCount());
 
-	int original = bvh.getPrimIndices()[rec.primIndex]; // bvh index to mesh index
-	return materialIDs[original];
+	int original = mBvh.getPrimIndices()[rec.primIndex]; // bvh index to mesh index
+	return mMaterialIDs[original];
 }
 
 const std::string& Scene::materialName(int id)const {
 	assert(id >= 0 && id < materialCount());
-	return materialNames[id];
+	return mMaterialNames[id];
 }
 
 int Scene::materialCount()const {
-	return static_cast<int>(materialNames.size());
+	return static_cast<int>(mMaterialNames.size());
 }
 
 int Scene::triangleCount()const {
-	return bvh.triangleCount();
+	return mBvh.triangleCount();
 }
 
 bool Scene::setMaterial(const std::string& name, const Material& material) {
-	auto it = std::find(materialNames.begin(), materialNames.end(), name);
-	if (it == materialNames.end()) { return false; }
-	int id = static_cast<int>(std::distance(materialNames.begin(), it));
-	materials[id] = material;
+	auto it = std::find(mMaterialNames.begin(), mMaterialNames.end(), name);
+	if (it == mMaterialNames.end()) { return false; }
+	int id = static_cast<int>(std::distance(mMaterialNames.begin(), it));
+	mMaterials[id] = material;
 	return true;
 }
 
 const Material& Scene::material(int id)const {
 	assert(id >= 0 && id < materialCount());
-	return materials[id];
+	return mMaterials[id];
 }
 
 void Scene::buildLights() {
-	lights.clear();
-	lightCDF.clear();
-	totalLightArea = 0.0;
-	const auto& tris = bvh.getTriangles();
-	const auto& prim = bvh.getPrimIndices();
+	mLights.clear();
+	mLightCDF.clear();
+	mTotalLightArea = 0.0;
+	const auto& tris = mBvh.getTriangles();
+	const auto& prim = mBvh.getPrimIndices();
 	for (int i = 0; i < static_cast<int>(tris.size()); ++i) {
-		const Material& m = materials[materialIDs[prim[i]]]; // bvh's i'th triangle's material
+		const Material& m = mMaterials[mMaterialIDs[prim[i]]]; // bvh's i'th triangle's material
 		if (m.emission.x == 0.0 && m.emission.y == 0.0 && m.emission.z == 0.0)continue;
 
 		double a = tris[i].area();
 		if (a <= 1e-12)continue;
-		lights.push_back({ tris[i],m.emission,a,i });
-		totalLightArea += a;
+		mLights.push_back({ tris[i],m.emission,a,i });
+		mTotalLightArea += a;
 	}
 
-	if (lights.empty())return;
+	if (mLights.empty())return;
 
 	double sum = 0.0;
-	for (const AreaLight& light : lights) {
+	for (const AreaLight& light : mLights) {
 		sum += light.area;
-		lightCDF.push_back(sum / totalLightArea);
+		mLightCDF.push_back(sum / mTotalLightArea);
 	}
-	lightCDF.back() = 1.0;
+	mLightCDF.back() = 1.0;
 }
 
 int Scene::selectLight(double u, double& pmf)const {
-	assert(!lights.empty());
+	assert(!mLights.empty());
 	
-	auto it = std::upper_bound(lightCDF.begin(), lightCDF.end(), u);
-	int i = std::distance(lightCDF.begin(), it);
+	auto it = std::upper_bound(mLightCDF.begin(), mLightCDF.end(), u);
+	int i = std::distance(mLightCDF.begin(), it);
 	if (i >= lightCount())i = lightCount() - 1;
-	pmf = lights[i].area / totalLightArea;
+	pmf = mLights[i].area / mTotalLightArea;
 	return i;
 }
 
 int Scene::lightCount()const {
-	return static_cast<int>(lights.size());
+	return static_cast<int>(mLights.size());
 }
 
 const AreaLight& Scene::light(int i)const {
 	assert(i >= 0 && i < lightCount());
-	return lights[i];
+	return mLights[i];
 }
 
 double Scene::lightArea()const {
-	return totalLightArea;
+	return mTotalLightArea;
 }
 
 Point3 Scene::sampleLightPoint(double u0, double u1, double u2, int& lightIndex, double& pdfArea)const {
 	double pmf = 0.0;
 	lightIndex = selectLight(u0, pmf);
 
-	pdfArea = pmf / lights[lightIndex].area;
-	return sampleUniformTriangle(lights[lightIndex].tri, u1, u2);
+	pdfArea = pmf / mLights[lightIndex].area;
+	return sampleUniformTriangle(mLights[lightIndex].tri, u1, u2);
 }
 
 LightSample Scene::sampleLight(const Point3& x, double u0, double u1, double u2)const {
 	LightSample s;
-	if (lights.empty())return s;
+	if (mLights.empty())return s;
 
 	int idx = 0;
 	double pdfArea = 0.0;
 
 	Point3 p = sampleLightPoint(u0, u1, u2, idx, pdfArea);
-	const AreaLight& l = lights[idx];
+	const AreaLight& l = mLights[idx];
 	Vec3 n = normalize(cross(l.tri.v1 - l.tri.v0, l.tri.v2 - l.tri.v0)); // n_p
 
 	Vec3 d = p - x;
@@ -152,5 +152,5 @@ double Scene::pdfLight(const Point3& x, const Point3& y, const Vec3& lightNormal
 }
 
 bool Scene::occluded(const Ray& ray, double tMin, double tMax)const {
-	return bvh.occluded(ray, tMin, tMax);
+	return mBvh.occluded(ray, tMin, tMax);
 }

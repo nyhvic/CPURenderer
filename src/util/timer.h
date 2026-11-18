@@ -5,27 +5,27 @@
 #include<utility>
 
 class Timer {
-	std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+	std::chrono::steady_clock::time_point mStart = std::chrono::steady_clock::now();
 	
 public:
 	void reset() {
-		start = std::chrono::steady_clock::now();
+		mStart = std::chrono::steady_clock::now();
 	}
 	double elapsedMs() const {
 		auto end = std::chrono::steady_clock::now();
-		std::chrono::duration<double,std::milli> diff = end - start;
+		std::chrono::duration<double,std::milli> diff = end - mStart;
 		return diff.count();
 	}
 };
 
 class ScopedTimer {
-	std::string name;
-	Timer timer;
+	std::string mName;
+	Timer mTimer;
 public:
-	explicit ScopedTimer(std::string name) : name(std::move(name)) {}
+	explicit ScopedTimer(std::string name) : mName(std::move(name)) {}
 	~ScopedTimer() {
-		double ms = timer.elapsedMs();
-		std::cout << name << " : " << ms << " ms\n";
+		double ms = mTimer.elapsedMs();
+		std::cout << mName << " : " << ms << " ms\n";
 	}
 
 	ScopedTimer(const ScopedTimer&) = delete;

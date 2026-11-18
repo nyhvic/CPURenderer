@@ -3,21 +3,21 @@
 
 class PCG32 {
 	// reference : pcg-random.org
-	uint64_t state;
-	uint64_t inc;
+	uint64_t mState;
+	uint64_t mInc;
 
 public:
 	PCG32(uint64_t seed, uint64_t sequence = 0) {
-		state = 0;
-		inc = (sequence << 1) | 1;
+		mState = 0;
+		mInc = (sequence << 1) | 1;
 		nextUint32();
-		state += seed;
+		mState += seed;
 		nextUint32();
 	}
 
 	uint32_t nextUint32() {
-		uint64_t old = state;
-		state = old * 6364136223846793005ULL + inc;
+		uint64_t old = mState;
+		mState = old * 6364136223846793005ULL + mInc;
 		uint32_t xorshifted = static_cast<uint32_t>(((old >> 18) ^ old) >> 27);
 		uint32_t rot = static_cast<uint32_t>(old >> 59);
 		return (xorshifted >> rot) | (xorshifted << ((32 - rot) & 31));
