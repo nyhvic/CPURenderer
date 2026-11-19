@@ -2,6 +2,7 @@
 #include<cassert>
 #include <vector>
 #include<string>
+#include<cstdint>
 #include "math/vec3.h"
 
 class Image {
@@ -31,4 +32,6 @@ public:
 
 bool writePPM(const Image& image, const std::string& path);
 bool writePFM(const Image& image, const std::string& path);
+// linear Color -> 8-bit RGB (clip, gamma 1/2.2), rows top to bottom; used by writePPM and the viewer
+std::vector<uint8_t> toRGB8(const Image& image, double exposure = 1.0);
 bool readPFM(const std::string& path, Image& out);

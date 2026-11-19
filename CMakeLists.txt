@@ -86,3 +86,26 @@ add_executable(renderer_tests
 target_link_libraries(renderer_tests PRIVATE renderer_core)
 target_compile_definitions(renderer_tests PRIVATE ${RENDERER_PATH_DEFINITIONS})
 set_project_warnings(renderer_tests)
+
+# ===========================================================================
+# renderer_viewer — realtime viewer (GLFW + OpenGL), off in CI
+# ===========================================================================
+option(RENDERER_BUILD_VIEWER "Build the realtime viewer (downloads GLFW)" ON)
+
+if(RENDERER_BUILD_VIEWER)
+    include(FetchContent)
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glfw
+        GIT_REPOSITORY https://github.com/glfw/glfw.git
+        GIT_TAG 3.4
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(glfw)
+    find_package(OpenGL REQUIRED)
+
+    add_executable(renderer_viewer app/viewer/main.cpp)
+    target_link_libraries(renderer_viewer PRIVATE renderer_app_common glfw OpenGL::GL)
+    set_project_warnings(renderer_viewer)
+endif()

@@ -18,7 +18,7 @@ bool hasNaN(Color const& c) {
 }
 
 
-bool writePPM(Image const& image, std::string const& path) {
+bool writePPM(const Image& image, const std::string& path) {
     std::filesystem::path fsPath(path);
     if (fsPath.has_parent_path()) {
         std::filesystem::create_directories(fsPath.parent_path());
@@ -29,22 +29,15 @@ bool writePPM(Image const& image, std::string const& path) {
         return false;
     }
 
-
     file << "P3\n" << image.getWidth() << " " << image.getHeight() << "\n255\n";
 
-    for (int y = 0; y < image.getHeight(); ++y) {
-        for (int x = 0; x < image.getWidth(); ++x) {
-            Color const& color = image.at(x, y);
-
-            if (hasNaN(color)) {
-				file << "255 0 255\n";   // NaN debug color - magenta
-                continue;
-            }
-
-            file << linearToSrgb8(color.x) << " "
-                << linearToSrgb8(color.y) << " "
-                << linearToSrgb8(color.z) << "\n";
-        }
+    // same conversion as the viewer (clip, gamma, NaN -> magenta)
+    const std::vector<uint8_t> rgb = toRGB8(image);
+    for (size_t i = 0; i < rgb.size(); i += 3) {
+        // uint8_t would be written as a character: print as a number
+        file << static_cast<int>(rgb[i]) << " "
+            << static_cast<int>(rgb[i + 1]) << " "
+            << static_cast<int>(rgb[i + 2]) << "\n";
     }
 
     return static_cast<bool>(file);
@@ -115,4 +108,25 @@ bool readPFM(std::string const& path, Image& out) {
 
     out = std::move(image);
     return true;
+}
+
+std::vector<uint8_t> toRGB8(const Image& image, double exposure) {
+	std::vector<uint8_t> rgb;
+	rgb.reserve(static_cast<size_t>(image.getWidth()) * static_cast<size_t>(image.getHeight()) * 3);
+	for (int y = 0; y < image.getHeight(); ++y) {
+		for (int x = 0; x < image.getWidth(); ++x) {
+			const Color& color = image.at(x, y);
+			Color scaledColor = color * exposure;
+			if (hasNaN(scaledColor)) {
+				rgb.push_back(255); // NaN debug color - magenta
+				rgb.push_back(0);
+				rgb.push_back(255);
+				continue;
+			}
+			rgb.push_back(static_cast<uint8_t>(linearToSrgb8(scaledColor.x)));
+			rgb.push_back(static_cast<uint8_t>(linearToSrgb8(scaledColor.y)));
+			rgb.push_back(static_cast<uint8_t>(linearToSrgb8(scaledColor.z)));
+		}
+	}
+	return rgb;
 }
