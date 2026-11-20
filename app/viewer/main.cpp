@@ -1,15 +1,19 @@
 #include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_opengl2.h>	
 #include <iostream>
 #include<sstream>
-#include<iomanip>
 #include"common/scene_presets.h"
 #include"render/renderer.h"
 #include"util/timer.h"
+#include"common/output.h"
 
 const unsigned int kWidth = 800;
 const unsigned int kHeight = 450;
+const unsigned int kDisplayScale = 2;
 
-int main(void) {
+int main() {
 
 	std::ostringstream oss;
 
@@ -43,9 +47,9 @@ int main(void) {
 		return 1;
 	}
 
-	glfwInitHint(GLFW_RESIZABLE, GLFW_FALSE);
+	glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
 
-	GLFWwindow* window = glfwCreateWindow(settings.width, settings.height, "renderer viewer", nullptr, nullptr);
+	GLFWwindow* window = glfwCreateWindow(settings.width * kDisplayScale, settings.height * kDisplayScale, "renderer viewer", nullptr, nullptr);
 	if (!window) {
 		glfwTerminate();
 		return 1;
@@ -53,6 +57,12 @@ int main(void) {
 
 	glfwMakeContextCurrent(window);
 	glfwSwapInterval(1); // vsync
+
+	// imgui init
+	IMGUI_CHECKVERSION();
+	ImGui::CreateContext();
+	ImGui_ImplGlfw_InitForOpenGL(window, true);
+	ImGui_ImplOpenGL2_Init();
 
 	// init texture
 	GLuint texture = 0;
@@ -68,31 +78,65 @@ int main(void) {
 
 	Timer timer;
 
+	float exposure = 1.0f;     
+	bool paused = false;
+	int targetSpp = 0; // 0 - no limit
+	double renderMs = 0.0;     
+	std::string lastSaved;
+
 	while (!glfwWindowShouldClose(window))
 	{	
 		glfwPollEvents();
-		if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-			glfwSetWindowShouldClose(window, true);
+		ImGui_ImplOpenGL2_NewFrame();
+		ImGui_ImplGlfw_NewFrame();
+		ImGui::NewFrame();
 
-		else if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS) 
-			renderer.reset();
+		bool resetRequested = false;
+		bool saveRequested = false;
+
+		ImGui::Begin("Renderer");
+		ImGui::Text("%d spp | render %.1f ms | %.0f fps",
+			renderer.sampleCount(), renderMs, ImGui::GetIO().Framerate);
+		ImGui::SliderFloat("Exposure", &exposure, 0.1f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+		ImGui::Checkbox("Pause", &paused);
+		if (ImGui::InputInt("Target spp", &targetSpp)) targetSpp = std::max(0, targetSpp);
+		if (ImGui::Button("Reset")) resetRequested = true;
+		ImGui::SameLine();
+		if (ImGui::Button("Save PFM")) saveRequested = true;
+		if (!lastSaved.empty()) ImGui::Text("saved: %s", lastSaved.c_str());
+		ImGui::End();
+
+		if (!ImGui::GetIO().WantCaptureKeyboard) {
+			if (ImGui::IsKeyPressed(ImGuiKey_R, false)) resetRequested = true;
+			if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) glfwSetWindowShouldClose(window, GLFW_TRUE);
+		}
+
+		if (resetRequested) renderer.reset();
+		
+		const bool reachedTarget = targetSpp > 0 && renderer.sampleCount() >= targetSpp;
+		if (!paused && !reachedTarget) {
+			timer.reset();
+			renderer.addSamples(1); // add 1 spp per frame
+			renderMs = timer.elapsedMs();
+		}
+
+		const Image image = renderer.image();
+		if (saveRequested) {
+			std::ostringstream name;
+			name << "viewer_" << scenePreset->name << "_d" << settings.integrator.maxDepth << "_" << renderer.sampleCount() << "spp.pfm";
+			savePFM(image, name.str());
+			lastSaved = name.str();
+
+		}
+		const std::vector<uint8_t> rgb = toRGB8(image, exposure);
+		        
+		ImGui::Render();                  
 
 		glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT);
 
-		oss.str("");
-		oss.clear();
-
-		timer.reset();
-		renderer.addSamples(1); // add 1 spp per frame
-		std::vector<uint8_t> rgb = toRGB8(renderer.image(), 1.0);
-
 		glBindTexture(GL_TEXTURE_2D, texture);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, settings.width, settings.height, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
-
-		double elapsed = timer.elapsedMs();
-		oss << std::fixed << std::setprecision(1) << "renderer viewer - " << renderer.sampleCount() << " spp - " << elapsed << " ms";
-		glfwSetWindowTitle(window, oss.str().c_str());
 
 		int fbWidth = 0, fbHeight = 0;
 		glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
@@ -107,8 +151,14 @@ int main(void) {
 		glEnd();
 		glDisable(GL_TEXTURE_2D);
 
+		ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+
 		glfwSwapBuffers(window);
 	}
+
+	ImGui_ImplOpenGL2_Shutdown();
+	ImGui_ImplGlfw_Shutdown();
+	ImGui::DestroyContext();
 
 	glDeleteTextures(1, &texture);
 	glfwDestroyWindow(window);

@@ -106,6 +106,24 @@ if(RENDERER_BUILD_VIEWER)
     find_package(OpenGL REQUIRED)
 
     add_executable(renderer_viewer app/viewer/main.cpp)
-    target_link_libraries(renderer_viewer PRIVATE renderer_app_common glfw OpenGL::GL)
+    target_link_libraries(renderer_viewer PRIVATE renderer_app_common imgui)
     set_project_warnings(renderer_viewer)
-endif()
+
+    FetchContent_Declare(imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG v1.91.5
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(imgui)          # no CMakeLists in imgui: only downloads
+
+    add_library(imgui STATIC
+        ${imgui_SOURCE_DIR}/imgui.cpp
+        ${imgui_SOURCE_DIR}/imgui_draw.cpp
+        ${imgui_SOURCE_DIR}/imgui_demo.cpp 
+        ${imgui_SOURCE_DIR}/imgui_tables.cpp
+        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl2.cpp)
+    target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+    target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+
+    endif()
