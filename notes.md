@@ -71,3 +71,10 @@
 - $u_1,u_2\ ~\ U\[0,1\]$을 이용하여 구, 반구를 샘플링 할 때 면적에 따른 왜곡이 발생하지 않도록 
 - inverse transform sampling 또는 Shirley–Chiu(구) method를 사용해야 한다.
 - sampling/sampling sampleCosineHemisphere에선 inverse transform 사용함.
+
+## Render
+
+### Progressive Rendering
+- 점진적으로 n sample씩 계산하며 렌더
+- 시각화, realtime, ...
+- 시각화, + temporal reuse 대비해서 사용

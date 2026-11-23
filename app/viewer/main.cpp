@@ -1,22 +1,54 @@
-#include <GLFW/glfw3.h>
-#include <imgui.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_opengl2.h>	
-#include <iostream>
+#include<GLFW/glfw3.h>
+#include<imgui.h>
+#include<imgui_impl_glfw.h>
+#include<imgui_impl_opengl2.h>	
+#include<iostream>
 #include<sstream>
+#include<algorithm>
+#include<cmath>
 #include"common/scene_presets.h"
 #include"render/renderer.h"
 #include"util/timer.h"
 #include"common/output.h"
 
-const unsigned int kWidth = 800;
-const unsigned int kHeight = 450;
-const unsigned int kDisplayScale = 2;
+namespace {
+	constexpr int kWidth = 800;
+	constexpr int kHeight = 450;
+	constexpr int kDisplayScale = 2;
+	constexpr double kRotateSpeed = 0.005;
+	constexpr double kMaxPitch = 89.0 * kPi / 180.0;
+	constexpr double kZoomStep = 0.9;
+	constexpr double kMinDistance = 0.5;
+	constexpr double kMaxDistance = 10.0;
+}
+
+namespace { // struct seem dirty, split?
+	struct OrbitCamera {
+		Point3 target;
+		double distance = 0.0;
+		double yaw = 0.0;
+		double pitch = 0.0;
+
+		Point3 lookFrom() const;   // target + distance * (cos(pitch)·sin(yaw), sin(pitch), cos(pitch)·cos(yaw))
+	};
+	OrbitCamera orbitFromPreset(const ScenePreset & preset);
+
+	Point3 OrbitCamera::lookFrom()const {
+		return target + distance * Vec3{ std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw) };
+	}
+
+	OrbitCamera orbitFromPreset(const ScenePreset & preset) {
+		OrbitCamera ret;
+		Vec3 offset = preset.cameraFrom - preset.cameraAt;
+		ret.target = preset.cameraAt;
+		ret.distance = length(offset);
+		ret.pitch = std::asin(offset.y / ret.distance);
+		ret.yaw = std::atan2(offset.x, offset.z);
+		return ret;
+	}
+}
 
 int main() {
-
-	std::ostringstream oss;
-
 	// init renderer
 	RendererSettings settings;
 	settings.width = kWidth;
@@ -27,6 +59,7 @@ int main() {
 	settings.integrator.maxDepth = 8;
 	settings.integrator.rrDepth = 5;
 	const ScenePreset* scenePreset = findScenePreset("original");
+	IntegratorSettings integrator = settings.integrator;
 
 	if (!scenePreset) {
 		std::cerr << "Unknown scene preset: " << "original" << "\n";
@@ -40,6 +73,7 @@ int main() {
 	}
 
 	Camera camera = makeCamera(*scenePreset, settings.width, settings.height);
+	OrbitCamera orbit = orbitFromPreset(*scenePreset);
 
 	ProgressiveRenderer renderer(scene, camera, settings);
 
@@ -93,6 +127,9 @@ int main() {
 
 		bool resetRequested = false;
 		bool saveRequested = false;
+		bool resetViewRequested = false;
+		bool integratorChanged = false;
+		int modeIndex = static_cast<int>(integrator.mode); // order must match enum RenderMode in integrator.h
 
 		ImGui::Begin("Renderer");
 		ImGui::Text("%d spp | render %.1f ms | %.0f fps",
@@ -100,18 +137,51 @@ int main() {
 		ImGui::SliderFloat("Exposure", &exposure, 0.1f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
 		ImGui::Checkbox("Pause", &paused);
 		if (ImGui::InputInt("Target spp", &targetSpp)) targetSpp = std::max(0, targetSpp);
+		if (ImGui::Button("Reset View")) resetViewRequested = true;
 		if (ImGui::Button("Reset")) resetRequested = true;
 		ImGui::SameLine();
+		if (ImGui::Combo("Mode", &modeIndex, "Normal\0MaterialID\0Visibility\0Direct\0PathBSDF\0Path\0")) {
+			integrator.mode = static_cast<RenderMode>(modeIndex);
+			integratorChanged = true;
+		}
+		integratorChanged |= ImGui::SliderInt("Max depth", &integrator.maxDepth, 0, 16);
+		integratorChanged |= ImGui::SliderInt("RR depth", &integrator.rrDepth, 1, 17);
 		if (ImGui::Button("Save PFM")) saveRequested = true;
 		if (!lastSaved.empty()) ImGui::Text("saved: %s", lastSaved.c_str());
 		ImGui::End();
 
-		if (!ImGui::GetIO().WantCaptureKeyboard) {
+		ImGuiIO& io = ImGui::GetIO();
+		bool cameraChanged = false;
+
+		if (!io.WantCaptureKeyboard) {
 			if (ImGui::IsKeyPressed(ImGuiKey_R, false)) resetRequested = true;
 			if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) glfwSetWindowShouldClose(window, GLFW_TRUE);
 		}
 
+		if (!io.WantCaptureMouse) {                               
+			if (ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+				(io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
+				orbit.yaw -= io.MouseDelta.x * kRotateSpeed;      
+				orbit.pitch += io.MouseDelta.y * kRotateSpeed;
+				orbit.pitch = std::clamp(orbit.pitch, -kMaxPitch, kMaxPitch);
+				cameraChanged = true;
+			}
+			if (io.MouseWheel != 0.0f) {
+				orbit.distance *= std::pow(kZoomStep, io.MouseWheel);
+				orbit.distance = std::clamp(orbit.distance, kMinDistance, kMaxDistance);
+				cameraChanged = true;
+			}
+		}
+		if (resetViewRequested) { orbit = orbitFromPreset(*scenePreset); cameraChanged = true; }
+
+		if (cameraChanged) {
+			renderer.setCamera(Camera(orbit.lookFrom(), orbit.target, Vec3(0, 1, 0),
+				scenePreset->vFovDegrees, settings.width, settings.height));
+		}
+
 		if (resetRequested) renderer.reset();
+
+		if (integratorChanged) renderer.setIntegratorSettings(integrator);
 		
 		const bool reachedTarget = targetSpp > 0 && renderer.sampleCount() >= targetSpp;
 		if (!paused && !reachedTarget) {

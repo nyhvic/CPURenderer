@@ -3984,6 +3984,12 @@ static bool isAllBlack(const Image& image) {
     return true;
 }
 
+static Image once64Image(const Scene& scene, const Camera& camera, const RendererSettings& settings) {
+    ProgressiveRenderer r(scene, camera, settings);
+    r.addSamples(64);
+    return r.image();
+}
+
 static void testProgressiveRenderer() {
     // 거울 + 유리 Cornell (delta 재질 포함), 작은 해상도
     const std::string assets = RENDERER_ASSET_DIR;
@@ -4062,7 +4068,51 @@ static void testProgressiveRenderer() {
     // 8. render() 감싸는 함수 = ProgressiveRenderer 256 spp
     assert(sameImageExact(render(scene, camera, settings), reference));
 
-    std::cout << "[pass] ProgressiveRenderer (split / uneven / partial / reset / threads / render())\n";
+    // 9. setCamera(): 카메라를 바꾸면 리셋, 결과 = 그 카메라로 새로 만든 렌더러
+    {
+        const Camera moved(Point3(0.8, 1.3, 3.0), Point3(0.0, 1.0, 0.0), Vec3(0, 1, 0), 45.0, settings.width, settings.height);
+        ProgressiveRenderer viewer(scene, camera, settings);
+        viewer.addSamples(64);
+        viewer.setCamera(moved);
+        assert(viewer.sampleCount() == 0);                   // 바꾸는 순간 누적이 지워짐
+        assert(isAllBlack(viewer.image()));
+        viewer.addSamples(64);
+        ProgressiveRenderer freshMoved(scene, moved, settings);
+        freshMoved.addSamples(64);
+        assert(sameImageExact(viewer.image(), freshMoved.image()));   // 이전 카메라 샘플이 섞이지 않음
+        assert(!sameImageExact(viewer.image(), once64Image(scene, camera, settings)));  // 실제로 다른 시점
+
+        viewer.setCamera(camera);                            // 원래 카메라로 돌아오면 원래 결과
+        viewer.addSamples(256);
+        assert(sameImageExact(viewer.image(), reference));
+    }
+
+    // 10. setIntegratorSettings(): 모드·깊이를 바꾸면 리셋, 결과 = 그 설정으로 새로 만든 렌더러
+    {
+        RendererSettings shallow = settings;
+        shallow.integrator.maxDepth = 2;
+        shallow.integrator.rrDepth = 1;
+        ProgressiveRenderer viewer(scene, camera, settings);
+        viewer.addSamples(64);
+        viewer.setIntegratorSettings(shallow.integrator);
+        assert(viewer.sampleCount() == 0);
+        assert(isAllBlack(viewer.image()));
+        viewer.addSamples(64);
+        assert(sameImageExact(viewer.image(), once64Image(scene, camera, shallow)));
+        assert(!sameImageExact(viewer.image(), once64Image(scene, camera, settings)));  // 실제로 다른 설정
+
+        RendererSettings direct = settings;
+        direct.integrator.mode = RenderMode::Direct;
+        viewer.setIntegratorSettings(direct.integrator);
+        viewer.addSamples(64);
+        assert(sameImageExact(viewer.image(), once64Image(scene, camera, direct)));
+
+        viewer.setIntegratorSettings(settings.integrator);  // 원래 설정으로 돌아오면 원래 결과
+        viewer.addSamples(256);
+        assert(sameImageExact(viewer.image(), reference));
+    }
+
+    std::cout << "[pass] ProgressiveRenderer (split / uneven / partial / reset / threads / render() / setCamera / setIntegratorSettings)\n";
 }
 
 int main() {

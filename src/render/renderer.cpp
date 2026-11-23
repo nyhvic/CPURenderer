@@ -95,3 +95,13 @@ Image ProgressiveRenderer::image() const {
 void ProgressiveRenderer::reset() {
 	initBuffers();
 }
+
+void ProgressiveRenderer::setCamera(const Camera& camera) {
+	mCamera = camera;
+	reset();
+}
+
+void ProgressiveRenderer::setIntegratorSettings(const IntegratorSettings& integrator) {
+	mSettings.integrator = integrator;
+	reset();
+}

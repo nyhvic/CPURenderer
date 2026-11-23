@@ -32,6 +32,8 @@ public:
 	int sampleCount()const;
 	Image image()const;
 	void reset();
+	void setCamera(const Camera& camera);
+	void setIntegratorSettings(const IntegratorSettings& integrator);
 };
 
 Image render(const Scene& scene, const Camera& camera, const RendererSettings& settings);
