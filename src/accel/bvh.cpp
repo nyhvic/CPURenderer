@@ -14,7 +14,7 @@ void BVH::build(const std::vector<Triangle>& input) {
 	if (n==0) return;
 
 	mPrimIndices.resize(n);
-	std::iota(mPrimIndices.begin(), mPrimIndices.end(), 0	);
+	std::iota(mPrimIndices.begin(), mPrimIndices.end(), 0);
 
 	std::vector<AABB> primBounds(n);
 	std::vector<Point3> primCentroids(n);

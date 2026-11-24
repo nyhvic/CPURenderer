@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(Renderer LANGUAGES CXX)
+enable_testing()
 
 # ---- C++ standard ----
 set(CMAKE_CXX_STANDARD 17)
@@ -82,10 +83,22 @@ set_project_warnings(renderer)
 # ===========================================================================
 add_executable(renderer_tests
     tests/test_main.cpp
+    tests/test_util.cpp
+    tests/test_math.cpp
+    tests/test_image.cpp
+    tests/test_geometry.cpp
+    tests/test_bvh.cpp
+    tests/test_scene.cpp
+    tests/test_sampling.cpp
+    tests/test_bsdf.cpp
+    tests/test_integrator.cpp
+    tests/test_renderer.cpp
 )
 target_link_libraries(renderer_tests PRIVATE renderer_core)
 target_compile_definitions(renderer_tests PRIVATE ${RENDERER_PATH_DEFINITIONS})
 set_project_warnings(renderer_tests)
+# ctest runs the unit tests (CI: ctest --test-dir build -C Debug)
+add_test(NAME renderer_tests COMMAND renderer_tests)
 
 # ===========================================================================
 # renderer_viewer — realtime viewer (GLFW + OpenGL), off in CI

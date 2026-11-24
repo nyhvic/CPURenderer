@@ -15,7 +15,7 @@ struct Vec3 {
 	Vec3(double x, double y, double z) : x(x), y(y), z(z) {}
 
 	double operator[] (size_t i) const {
-		assert(0<=i && i < 3);
+		assert(i < 3);
 		if (i == 0) return x;
 		if (i == 1) return y;
 		return z;

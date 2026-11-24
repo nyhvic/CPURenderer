@@ -1,5 +1,8 @@
 #pragma once
 #include <cstdint>
+#include<vector>
+#include<atomic>
+#include"util/rng.h"
 #include "core/camera.h"
 #include "image/image.h"
 #include "render/integrator.h"
