@@ -6,8 +6,23 @@
 name: CI
 
 on:
+  on:
   push:
+    paths:
+      - 'src/**'
+      - 'app/**'
+      - 'tests/**'
+      - 'assets/**'              # tests load the Cornell OBJ/MTL
+      - 'CMakeLists.txt'
+      - '.github/workflows/**'   # changing the workflow itself should run it
   pull_request:
+    paths:
+      - 'src/**'
+      - 'app/**'
+      - 'tests/**'
+      - 'assets/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/**'
 
 jobs:
   build-test:
