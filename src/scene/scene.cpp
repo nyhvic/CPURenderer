@@ -19,6 +19,12 @@ bool Scene::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) 
 	return mBvh.intersect(ray, tMin, tMax, rec);
 }
 
+bool Scene::visible(const Point3& x, const Vec3& nX, const Point3& y, const Vec3& nY) const {
+	double tMax = 0.0;
+	const Ray shadow = spawnRayTo(x, nX, y, nY, tMax);
+	return !occluded(shadow, 0.0, tMax);
+}
+
 int Scene::materialID(const HitRecord& rec) const {
 	assert(rec.primIndex >= 0 && rec.primIndex < triangleCount());
 

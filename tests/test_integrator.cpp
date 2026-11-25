@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -219,9 +220,26 @@ static const char* kFurnaceObj =
 "f 4 3 7 8\n"      // y = +1 면, 법선 -y
 "f 5 6 2 1\n";     // y = -1 면, 법선 +y
 
-static Scene makeFurnaceScene(const Color& albedo, const Color& emission) {
+// OBJ 텍스트의 v 줄 좌표에 scale 을 곱함 (스케일 불변 테스트용)
+static std::string scaleObjVertices(const std::string& text, double scale) {
+    std::istringstream in(text);
+    std::ostringstream out;
+    out.precision(17);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string tag;
+        ls >> tag;
+        double x = 0, y = 0, z = 0;
+        if (tag == "v" && (ls >> x >> y >> z)) out << "v " << x * scale << " " << y * scale << " " << z * scale << "\n";
+        else out << line << "\n";
+    }
+    return out.str();
+}
+
+static Scene makeFurnaceScene(const Color& albedo, const Color& emission, double scale = 1.0) {
     ObjMesh mesh;
-    assert(loadObjString(kFurnaceObj, mesh));
+    assert(loadObjString(scaleObjVertices(kFurnaceObj, scale), mesh));
     Scene scene;
     assert(scene.build(std::move(mesh)));
     Material wall;
@@ -251,9 +269,8 @@ void testPathBSDF() {
         const Color emission(1.0, 2.0, 0.5);
         Scene furnace = makeFurnaceScene(albedo, emission);
 
-        // 주의: 모서리 바로 옆(< kTMin)에서 튕기면 옆 면 교차가 kTMin 에 걸려 무시되고 레이가 상자 밖으로
-        // 새어 나감 → 에너지 손실 (자기 교차 epsilon 의 부작용, shadow acne offset TODO 와 같은 문제).
-        // 그래서 "모든 레이가 정확" 대신: 에너지는 절대 늘지 않고, 거의 모든 레이(99% 이상)는 정확.
+        // Day 16~26: 모서리 바로 옆(< kTMin)에서 튕기면 옆 면 교차가 무시되어 상자 밖으로 샜음 (1399 / 1400).
+        // Day 27 레이 출발점 오프셋 이후: 모든 레이가 정확해야 함.
         PCG32 rng(91, 0);
         int total = 0, exact = 0;
         for (int depth = 0; depth <= 6; ++depth) {
@@ -274,7 +291,31 @@ void testPathBSDF() {
             }
         }
         std::cout << "  furnace: exact " << exact << " / " << total << " rays (maxDepth 0..6)\n";
-        assert(exact >= total * 0.99);
+        assert(exact == total);
+    }
+
+    // 스케일 불변: 같은 퍼니스를 ×1e-3, ×1e3 으로 → 여전히 모든 레이가 정확
+    // (고정 kTMin 1e-4 였다면 ×1e-3 상자(폭 2e-3)에서 가까운 벽을 놓침)
+    for (double scale : {1e-3, 1e3}) {
+        const Color albedo(0.5, 0.7, 0.9);
+        const Color emission(1.0, 2.0, 0.5);
+        Scene furnace = makeFurnaceScene(albedo, emission, scale);
+        PCG32 rng(92, 0);
+        path.maxDepth = 6;
+        Color expected(0.0), ak(1.0);
+        for (int k = 0; k <= 6; ++k) {
+            expected += emission * ak;
+            ak = ak * albedo;
+        }
+        int exact = 0;
+        for (int i = 0; i < 500; ++i) {
+            Point3 origin(rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8);
+            const Vec3 d = randomUnitVector(rng);
+            const Color L = radiance(furnace, Ray(origin * scale, d), rng, path);
+            if (approx(L, expected, 1e-9)) ++exact;
+        }
+        std::cout << "  furnace x" << scale << ": exact " << exact << " / 500 rays (maxDepth 6)\n";
+        assert(exact == 500);
     }
 
     Scene scene = makeLightTestScene();
@@ -645,7 +686,7 @@ void testPathConductor() {
             }
         }
         std::cout << "  mirror furnace: exact " << exact << " / " << total << " rays\n";
-        assert(exact >= total * 0.99);                                // 모서리 kTMin 누수만 허용 (Day 16 과 같음)
+        assert(exact == total);                                       // Day 27 오프셋 이후 모서리 누수 없음
     }
 
     // 거울 + 확산 퍼니스: 평균 = L_e · Σ a^k (delta ↔ 비delta 전환마다 MIS 가 맞아야 함), PathBSDF 와도 같음
@@ -746,7 +787,7 @@ void testPathDielectric() {
             else {
                 ++outsideTotal; outsideExact += exact;
                 HitRecord rec;
-                if (furnace.intersect(Ray(o, d), 1e-4, std::numeric_limits<double>::infinity(), rec) &&
+                if (furnace.intersect(Ray(o, d), 0.0, kInf, rec) &&
                     furnace.materialName(furnace.materialID(rec)) == "glass")
                     ++enteredGlass;
             }
@@ -756,8 +797,8 @@ void testPathDielectric() {
             << " (" << enteredGlass << " hit the glass), inside exact " << insideExact << " / " << insideTotal
             << " (" << trapped << " trapped by total internal reflection, skipped)\n";
         assert(enteredGlass > 100);                                           // 유리를 지나는 레이가 충분히 있어야 의미 있음
-        assert(outsideExact >= outsideTotal * 0.99);
-        assert(insideExact >= insideTotal * 0.99);                            // 1/η² 빠지면 L_e, η 뒤집히면 L_e / η^4 → 실패
+        assert(outsideExact == outsideTotal);                                 // Day 27 오프셋 이후 모두 정확
+        assert(insideExact == insideTotal);                                   // 1/η² 빠지면 L_e, η 뒤집히면 L_e / η^4 → 실패
     }
     std::cout << "[pass] Path tracing with dielectric\n";
 }

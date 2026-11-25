@@ -16,6 +16,7 @@
 #include "geometry/triangle.h"
 #include "geometry/mesh_gen.h"
 #include "accel/aabb.h"
+#include "util/rng.h"
 
 #include "test_util.h"
 #include "tests.h"
@@ -570,3 +571,83 @@ void testCameraLookAt() {
 
     std::cout << "[pass] Camera lookAt\n";
 }
+
+// ---------------------------------------------------------------------------
+// Ray origin offset (Day 27)
+// ---------------------------------------------------------------------------
+
+static bool sameVec(const Vec3& a, const Vec3& b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z;                // 비트 단위
+}
+
+// 나가는 쪽으로 밀기 / 거리 = kRayOffsetScale·(1 + max|x|) / spawnRay 방향 유지 / spawnRayTo / 자기 교차 없음
+void testSpawnRay() {
+    const Vec3 up(0, 1, 0);
+
+    // 1. 방향이 나가는 쪽으로, 법선 방향으로만 밀림. 법선 부호와 무관 (쪽은 dir 이 정함)
+    {
+        const Point3 x(0.3, 0.0, -0.2);
+        const double offset = kRayOffsetScale * (1.0 + 0.3);
+        const Point3 above = offsetRayOrigin(x, up, normalize(Vec3(0.2, 1.0, 0.1)));
+        const Point3 below = offsetRayOrigin(x, up, normalize(Vec3(0.2, -1.0, 0.1)));
+        assert(above.x == x.x && above.z == x.z && approx(above.y, offset, 1e-20));
+        assert(below.x == x.x && below.z == x.z && approx(below.y, -offset, 1e-20));
+        assert(sameVec(offsetRayOrigin(x, -up, normalize(Vec3(0.2, 1.0, 0.1))), above));
+        assert(sameVec(offsetRayOrigin(x, -up, normalize(Vec3(0.2, -1.0, 0.1))), below));
+    }
+
+    // 2. 거리는 좌표 크기에 비례 (스케일 불변), 원점에서도 0 이 아님
+    {
+        assert(approx(offsetRayOrigin(Point3(1000.0, 0.0, 5.0), up, up).y, kRayOffsetScale * 1001.0, 1e-18));
+        assert(approx(offsetRayOrigin(Point3(0.0, 0.0, -7e-3), up, up).y, kRayOffsetScale * (1.0 + 7e-3), 1e-22));
+        assert(offsetRayOrigin(Point3(0.0, 0.0, 0.0), up, up).y > 0.0);
+    }
+
+    // 3. spawnRay: 출발점 = offsetRayOrigin, 방향 그대로
+    {
+        const Point3 x(-0.4, 0.0, 0.7);
+        const Vec3 d = normalize(Vec3(0.3, -0.8, 0.2));
+        const Ray r = spawnRay(x, up, d);
+        assert(sameVec(r.origin, offsetRayOrigin(x, up, d)));
+        assert(sameVec(r.direction, d));
+    }
+
+    // 4. spawnRayTo: 단위 방향, 양 끝이 각자 밀린 점, tMax = 밀린 두 점 사이 거리 (< 원래 거리)
+    {
+        const Point3 x(0.2, 0.0, 0.1), y(0.5, 2.0, 0.4);         // 바닥 점 → 아래를 향한 광원 점
+        const Vec3 nY(0, -1, 0);
+        double tMax = 0.0;
+        const Ray r = spawnRayTo(x, up, y, nY, tMax);
+        assert(approx(length(r.direction), 1.0, 1e-12));
+        assert(approx(r.origin, offsetRayOrigin(x, up, y - x), 1e-15));
+        assert(approx(r.at(tMax), offsetRayOrigin(y, nY, x - y), 1e-12));
+        assert(r.origin.y > 0.0 && r.at(tMax).y < 2.0);            // 두 면 사이에서 시작하고 끝남
+        assert(tMax < length(y - x));
+        assert(dot(r.direction, normalize(y - x)) > 1.0 - 1e-12);
+    }
+
+    // 5. 자기 교차 없음: 삼각형 위의 점에서 spawnRay → tMin 0 으로 자기 삼각형에 안 맞음 (스치는 방향 포함)
+    //    비교: 밀지 않은 Ray(p, d) + tMin 0 은 자기 삼각형에 맞는 경우가 생김 (예전 kTMin 이 막던 것)
+    {
+        const Triangle tri(Point3(-1.0, 0.0, -1.0), Point3(0.0, 0.0, 1.0), Point3(1.0, 0.0, -1.0));
+        const Vec3 n = normalize(cross(tri.v1 - tri.v0, tri.v2 - tri.v0));
+        PCG32 rng(270, 0);
+        int unshiftedSelfHits = 0;
+        for (int i = 0; i < 20000; ++i) {
+            double b1 = rng.nextDouble(), b2 = rng.nextDouble();
+            if (b1 + b2 > 1.0) { b1 = 1.0 - b1; b2 = 1.0 - b2; }
+            const Point3 p = tri.v0 + b1 * (tri.v1 - tri.v0) + b2 * (tri.v2 - tri.v0);
+            const double phi = 2.0 * kPi * rng.nextDouble();
+            const double elevation = std::pow(10.0, -6.0 * rng.nextDouble());   // 1 ~ 1e-6: 스치는 방향까지
+            const double side = (i % 2 == 0) ? 1.0 : -1.0;
+            const Vec3 d = normalize(Vec3(std::cos(phi), side * elevation, std::sin(phi)));
+            HitRecord rec;
+            assert(!tri.intersect(spawnRay(p, n, d), 0.0, kInf, rec));
+            if (tri.intersect(Ray(p, d), 0.0, kInf, rec)) ++unshiftedSelfHits;
+        }
+        std::cout << "  self hits without offset (tMin 0): " << unshiftedSelfHits << " / 20000, with offset: 0\n";
+    }
+
+    std::cout << "[pass] spawnRay / spawnRayTo\n";
+}
+

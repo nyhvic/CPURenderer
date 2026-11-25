@@ -3,9 +3,7 @@
 #include<limits>
 #include<algorithm>
 
-constexpr double kTMin = 1e-4;
 constexpr double kTMax = std::numeric_limits<double>::infinity();
-constexpr double kShadowEpsilon = 1e-4;
 
 static Color radianceNormal(const Scene& scene, const Ray& ray);
 static Color radianceMaterialID(const Scene& scene, const Ray& ray);
@@ -40,26 +38,27 @@ Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorS
 
 static Color radianceNormal(const Scene& scene, const Ray& ray) {
 	HitRecord rec;
-	if (scene.intersect(ray, kTMin, kTMax, rec)) return normalToColor(rec.normal);
+	if (scene.intersect(ray, 0.0, kTMax, rec)) return normalToColor(rec.normal);
 	return skyColor(ray);
 }
 
 static Color radianceMaterialID(const Scene& scene, const Ray& ray) {
 	HitRecord rec;
-	if (scene.intersect(ray, kTMin, kTMax, rec)) return materialColor(scene.materialID(rec));
+	if (scene.intersect(ray, 0.0, kTMax, rec)) return materialColor(scene.materialID(rec));
 	return skyColor(ray);
 }
 
 static Color radianceVisibility(const Scene& scene, const Ray& ray, PCG32& rng) {
 	HitRecord rec;
-	if (!scene.intersect(ray, kTMin, kTMax, rec)) return Color(0,0,0);
+	if (!scene.intersect(ray, 0.0, kTMax, rec)) return Color(0,0,0);
 
 	const Point3 x = rec.hitPoint;
 	const Color& em = scene.material(scene.materialID(rec)).emission;
 	if (em.x > 0 || em.y > 0 || em.z > 0) return Color(1, 1, 1);
 	Vec3 n = faceForward(rec.normal, ray.direction);
 	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
-	if (s.pdfSolidAngle <= 0 || dot(n, s.wi) <= 0 || scene.occluded(Ray(x, s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) return Color(0, 0, 0);
+
+	if (s.pdfSolidAngle <= 0 || dot(n, s.wi) <= 0 || !scene.visible(x,n,s.point,s.normal)) return Color(0, 0, 0);
 	return Color(1, 1, 1);
 }
 
@@ -106,7 +105,7 @@ Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, co
 
 	double weight = useMIS ? powerHeuristic(s.pdfSolidAngle, pdfBSDF(material, n, wo, s.wi)) : 1.0; // w_light, MIS weight or 1.0(noMIS)
 
-	if(scene.occluded(Ray(x, s.wi), kTMin, s.distance * (1 - kShadowEpsilon))) return Color(0.0); // V
+	if (!scene.visible(x, n, s.point, s.normal)) return Color(0.0); // visibility V
 
 	// s.radiance = L_e
 	return f * s.radiance * (cosX * weight / s.pdfSolidAngle); // element-wise
@@ -115,7 +114,7 @@ Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, co
 static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
 	// L_{e,1,0} + \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
 	HitRecord rec;
-	if (!scene.intersect(ray, kTMin, kTMax, rec)) return Color(0.0);
+	if (!scene.intersect(ray, 0.0, kTMax, rec)) return Color(0.0);
 
 	const Material& m = scene.material(scene.materialID(rec));
 	Vec3 wo = -ray.direction;
@@ -152,7 +151,7 @@ static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, co
 
 	for (int i = 0; ; ++i) {
 		// direct emission
-		if (!scene.intersect(r, kTMin, kTMax, rec))break;
+		if (!scene.intersect(r, 0.0, kTMax, rec))break;
 		const Material& m = scene.material(scene.materialID(rec)); // p_{i+1} 's material
 		Vec3 wo = -r.direction; // w_i : p_{i} <- p_{i+1}
 
@@ -166,7 +165,7 @@ static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, co
 		if (s.pdfSolidAngle <= 0)break;
 		beta = beta * s.f * (std::abs(dot(n, s.wi)) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
 		if (isBlack(beta))break;
-		r = Ray(rec.hitPoint, s.wi);
+		r = spawnRay(rec.hitPoint, rec.normal, s.wi);
 	}
 	return L;
 }
@@ -204,7 +203,7 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 
 	for (int i = 0; ; ++i) {
 		// direct emission
-		if (!scene.intersect(r, kTMin, kTMax, rec))break;
+		if (!scene.intersect(r, 0.0, kTMax, rec))break;
 		const Material& m = scene.material(scene.materialID(rec)); // p_{i+1} 's material
 		Vec3 wo = -r.direction; // w_i : p_{i} <- p_{i+1}
 
@@ -238,7 +237,7 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 		prevPoint = rec.hitPoint;
 		prevPDFBSDF = s.pdfSolidAngle;
 		prevSpecular = s.isDelta;
-		r = Ray(rec.hitPoint, s.wi);
+		r = spawnRay(rec.hitPoint, rec.normal, s.wi);
 	}
 	return L;
 }

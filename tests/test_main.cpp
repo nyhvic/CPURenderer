@@ -26,6 +26,7 @@ int main() {
     testTriangle();
     testAabb();
     testMeshGen();
+    testSpawnRay();
     testPfm();
     testBvhBuild();
     testBvhIntersect();
@@ -37,6 +38,7 @@ int main() {
     testSampleLight();
     testBvhOccluded();
     testSceneOccluded();
+    testSceneVisible();
     testEvalBSDF();
     testEstimateDirectLight();
     testRadianceDirect();

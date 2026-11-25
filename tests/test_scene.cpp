@@ -611,6 +611,79 @@ void testSceneOccluded() {
     std::cout << "[pass] Scene occluded\n";
 }
 
+// 두 표면 점 사이 가시성 (Day 27): blocker 아래 막힘 비율 / 먼 점 / 대칭 / 같은 평면 위 두 점 / 모서리 / 자기 면 무시
+void testSceneVisible() {
+    ObjMesh mesh;
+    assert(loadObjString(kShadowTestObj, mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    Material light;
+    light.emission = Color(1, 1, 1);
+    assert(scene.setMaterial("light", light));
+    scene.buildLights();
+    const Vec3 up(0, 1, 0);
+
+    // blocker 바로 아래: 판정이 중간점 규칙과 일치, 보이는 비율 = 1 − 0.16
+    {
+        const Point3 x(0.5, 0.0, 0.5);
+        constexpr int kN = 50000;
+        PCG32 rng(271, 0);
+        int seen = 0;
+        for (int i = 0; i < kN; ++i) {
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(s.pdfSolidAngle > 0.0);
+            const bool v = scene.visible(x, up, s.point, s.normal);
+            assert(v == scene.visible(s.point, s.normal, x, up));            // 대칭
+            const Point3 mid = (x + s.point) * 0.5;
+            const bool blocked = mid.x > 0.4 && mid.x < 0.6 && mid.z > 0.4 && mid.z < 0.6;
+            const bool onEdge = std::fabs(mid.x - 0.4) < 1e-9 || std::fabs(mid.x - 0.6) < 1e-9 ||
+                std::fabs(mid.z - 0.4) < 1e-9 || std::fabs(mid.z - 0.6) < 1e-9;
+            if (!onEdge) assert(v == !blocked);
+            if (v) ++seen;
+        }
+        const double fraction = static_cast<double>(seen) / kN;
+        std::cout << "  visible fraction under blocker: " << fraction << " (exact 0.84)\n";
+        assert(std::fabs(fraction - 0.84) < 0.01);
+    }
+
+    // blocker 와 먼 점: 광원 점 모두 보임 (광원 자체·바닥 자체에 안 맞음)
+    {
+        const Point3 x(-1.5, 0.0, 1.5);
+        PCG32 rng(272, 0);
+        for (int i = 0; i < 5000; ++i) {
+            LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
+            assert(scene.visible(x, up, s.point, s.normal));
+        }
+    }
+
+    // 같은 평면(바닥) 위 두 점: 바닥 바로 위로 지나가므로 바닥에 안 맞음
+    assert(scene.visible(Point3(-1.5, 0.0, -1.5), up, Point3(1.5, 0.0, 1.5), up));
+    assert(scene.visible(Point3(-1.9, 0.0, 0.3), up, Point3(1.9, 0.0, 0.3), up));
+
+    // 자기 면은 무시: x 의 바닥 반대편 점도 "보임" → 같은 쪽인지는 호출하는 쪽이 cos > 0 으로 판단
+    assert(scene.visible(Point3(0.0, 0.0, 0.0), up, Point3(0.0, -1.0, 0.0), up));
+
+    // 다른 물체는 막음: 바닥 위 점 → blocker 위 (y = 2 근처) 점은 blocker 가 가림
+    assert(!scene.visible(Point3(0.5, 0.0, 0.5), up, Point3(0.5, 1.5, 0.5), Vec3(0, -1, 0)));
+
+    // 모서리: 바닥과 벽이 만나는 곳 바로 옆의 두 점 (거리 ~1.4e-5) → 서로 보임
+    {
+        ObjMesh corner;
+        assert(loadObjString(
+            "v 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\n"        // floor y = 0
+            "v 0 1 0\nv 0 1 1\n"                        // wall x = 0
+            "usemtl floor\nf 1 4 3 2\n"
+            "usemtl wall\nf 1 5 6 4\n", corner));
+        Scene cornerScene;
+        assert(cornerScene.build(std::move(corner)));
+        const Point3 onFloor(1e-5, 0.0, 0.5), onWall(0.0, 1e-5, 0.5);
+        assert(cornerScene.visible(onFloor, up, onWall, Vec3(1, 0, 0)));
+        assert(cornerScene.visible(onWall, Vec3(1, 0, 0), onFloor, up));
+    }
+
+    std::cout << "[pass] Scene visible\n";
+}
+
 // ---------------------------------------------------------------------------
 // pdfLight
 // ---------------------------------------------------------------------------

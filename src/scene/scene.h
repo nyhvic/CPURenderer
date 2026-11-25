@@ -22,6 +22,7 @@ public:
 
 	bool intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const;
 	bool occluded(const Ray& ray, double tMin, double tMax)const;
+	bool visible(const Point3& x, const Vec3& nX, const Point3& y, const Vec3& nY) const;
 
 	int materialID(const HitRecord& rec)const; //returns mesh's index, bvh.getTriangles()[k]  ==  mesh.triangles[ bvh.primIndices[k] ]
 	const std::string& materialName(int id)const;

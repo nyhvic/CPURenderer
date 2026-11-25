@@ -22,6 +22,7 @@ void testTriangle();
 void testAabb();
 void testMeshGen();
 void testCameraLookAt();
+void testSpawnRay();
 
 // test_bvh.cpp
 void testBvhBuild();
@@ -34,6 +35,7 @@ void testObjLoader();
 void testSceneLights();
 void testSampleLight();
 void testSceneOccluded();
+void testSceneVisible();
 void testPdfLight();
 void testCornellBoxWinding();
 void testMTLLoader();
