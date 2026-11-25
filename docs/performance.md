@@ -41,3 +41,8 @@ mitsuba 3.8.0, same scene, 4096spp
 | 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Mirror, Path d8 rr5, 256 spp | mirror d9 4096 spp, scalar_rgb | 1.0002 | 0.01260 | 5.024e-03 | 0.48 % | 5.42 % |  |
 | 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Glass, Path d8 rr5, 256 spp | glass d9 4096 spp, scalar_rgb | 1.0001 | 0.01074 | 5.613e-03 | 0.45 % | 7.83 % |  |
 | 2026-11-12 | Feat : add mirror/glass variant scenes, and comparison | Mirror+Glass, Path d8 rr5, 256 spp | mirrorglass d9 4096 spp, scalar_rgb | 1.0000 | 0.01658 | 1.035e-02 | 0.72 % | 8.05 % |  |
+| 2026-11-25 | Feat : ray origin offset | Path d1, 256 spp | original d2 4096 spp, scalar_rgb | 0.9999 | 0.00071 | 2.898e-05 | 0.04 % | 0.91 % |  |
+| 2026-11-25 | Feat : ray origin offset | Path d8 rr5, 256 spp | original d9 4096 spp, scalar_rgb | 1.0003 | 0.00285 | 3.905e-04 | 0.13 % | 1.09 % |  |
+| 2026-11-25 | Feat : ray origin offset | Mirror, Path d8 rr5, 256 spp | mirror d9 4096 spp, scalar_rgb | 1.0002 | 0.01260 | 5.023e-03 | 0.48 % | 5.11 % |  |
+| 2026-11-25 | Feat : ray origin offset | Glass, Path d8 rr5, 256 spp | glass d9 4096 spp, scalar_rgb | 1.0002 | 0.01075 | 5.624e-03 | 0.45 % | 7.86 % |  |
+| 2026-11-25 | Feat : ray origin offset | Mirror+Glass, Path d8 rr5, 256 spp | mirrorglass d9 4096 spp, scalar_rgb | 1.0000 | 0.01657 | 1.033e-02 | 0.69 % | 8.07 % |  |
