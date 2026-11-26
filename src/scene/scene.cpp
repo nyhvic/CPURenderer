@@ -8,15 +8,27 @@ bool Scene::build(ObjMesh mesh) {
 	if (mesh.triangles.size() != mesh.materialIDs.size())return false;
 	for (int id : mesh.materialIDs)
 		if (id < 0 || id >= static_cast<int>(mesh.materialNames.size())) return false;
+	if (mesh.normals.empty()) mesh.normals.resize(mesh.triangles.size());   // no vertex normals given: flat
+	if (mesh.normals.size() != mesh.triangles.size()) return false;
 	mBvh.build(mesh.triangles);
 	mMaterialIDs = std::move(mesh.materialIDs);
+	mNormals = std::move(mesh.normals);
 	mMaterialNames = std::move(mesh.materialNames);
 	mMaterials.assign(mMaterialNames.size(), Material{}); // temporal, be changed when mtl loading is done
 	return true;
 }
 
 bool Scene::intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const {
-	return mBvh.intersect(ray, tMin, tMax, rec);
+	if (!mBvh.intersect(ray, tMin, tMax, rec)) return false;
+	
+	int ind = mBvh.getPrimIndices()[rec.primIndex];
+
+	if (mNormals[ind].valid) {
+		const TriangleNormals& tri = mNormals[ind];
+		const Vec3 n = (1 - rec.u - rec.v) * tri.n0 + rec.u * tri.n1 + rec.v * tri.n2;
+		if (length(n) > 1e-12) rec.shadingNormal = normalize(n);
+	}
+	return true;
 }
 
 bool Scene::visible(const Point3& x, const Vec3& nX, const Point3& y, const Vec3& nY) const {

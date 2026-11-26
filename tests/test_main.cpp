@@ -33,6 +33,8 @@ int main() {
     testBvhPrimIndex();
     testRng();
     testObjLoader();
+    testObjNormals();
+    testSceneShadingNormal();
     testSampleUniformTriangle();
     testSceneLights();
     testSampleLight();
@@ -58,6 +60,7 @@ int main() {
     testSampleDielectric();
     testCornellBoxWinding();
     testPathDielectric();
+    testShadingNormals();
     testMTLLoader();
     testSceneLoader();
     testProgressiveRenderer();

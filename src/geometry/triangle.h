@@ -33,8 +33,11 @@ struct Triangle {
 		if (t < tMin || t > tMax) return false;
 
 		rec.t = t;
+		rec.u = u;
+		rec.v = v;
 		rec.hitPoint = ray.at(rec.t);
 		rec.normal = normalize(cross(edge1, edge2));
+		rec.shadingNormal = rec.normal;
 		return true;
 	}
 

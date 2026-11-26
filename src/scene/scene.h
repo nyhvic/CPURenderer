@@ -9,6 +9,7 @@
 class Scene {
 	BVH mBvh; // indices are realigned by bvh build
 	std::vector<int> mMaterialIDs; // same as original mesh's indices
+	std::vector<TriangleNormals> mNormals;
 	std::vector<std::string> mMaterialNames;
 	std::vector<Material> mMaterials; // same length as materialNames
 	std::vector<AreaLight> mLights;

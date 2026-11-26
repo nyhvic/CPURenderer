@@ -32,6 +32,8 @@ void testBvhOccluded();
 
 // test_scene.cpp
 void testObjLoader();
+void testObjNormals();
+void testSceneShadingNormal();
 void testSceneLights();
 void testSampleLight();
 void testSceneOccluded();
@@ -64,6 +66,7 @@ void testPathMIS();
 void testRussianRoulette();
 void testPathConductor();
 void testPathDielectric();
+void testShadingNormals();
 
 // test_renderer.cpp
 void testProgressiveRenderer();

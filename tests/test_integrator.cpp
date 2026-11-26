@@ -38,7 +38,7 @@ static void checkDirectMean(const Scene& scene, const Point3& x, const Vec3& n, 
     constexpr int kN = 400000;
     PCG32 rng(seed, 0);
     Color sum(0.0);
-    for (int i = 0; i < kN; ++i) sum += estimateDirectLight(scene, x, n, wo, m, rng, false);
+    for (int i = 0; i < kN; ++i) sum += estimateDirectLight(scene, x, n, n, wo, m, rng, false);
     Color mean = sum / kN;
     std::cout << "  " << label << ": NEE (" << mean.x << ", " << mean.y << ", " << mean.z
         << "), exact (" << expected.x << ", " << expected.y << ", " << expected.z << ")\n";
@@ -80,7 +80,7 @@ void testEstimateDirectLight() {
     {
         PCG32 rng(50, 0);
         for (int i = 0; i < 1000; ++i) {
-            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), n, -wo, floor, rng, false)));
+            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), n, n, -wo, floor, rng, false)));
         }
     }
 
@@ -88,7 +88,7 @@ void testEstimateDirectLight() {
     {
         PCG32 rng(51, 0);
         for (int i = 0; i < 1000; ++i) {
-            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), Vec3(0, -1, 0), Vec3(0, -1, 0), floor, rng, false)));
+            assert(isBlack(estimateDirectLight(scene, Point3(0.5, 0, 0.5), Vec3(0, -1, 0), Vec3(0, -1, 0), Vec3(0, -1, 0), floor, rng, false)));
         }
     }
 
@@ -446,7 +446,7 @@ void testPathMIS() {
         constexpr int kN = 200000;
         PCG32 rng(112, 0);
         Color sumMIS(0.0);
-        for (int i = 0; i < kN; ++i) sumMIS += estimateDirectLight(scene, x, n, wo, floor, rng, true);
+        for (int i = 0; i < kN; ++i) sumMIS += estimateDirectLight(scene, x, n, n, wo, floor, rng, true);
         Color neeMIS = sumMIS / kN;
         for (int c = 0; c < 3; ++c) {
             assert(neeMIS[c] > 0.5 * exact[c]);                        // 작은 광원 + 확산면 → NEE 가 대부분
@@ -802,3 +802,190 @@ void testPathDielectric() {
     }
     std::cout << "[pass] Path tracing with dielectric\n";
 }
+
+// ---------------------------------------------------------------------------
+// Shading normals (Day 27): vn = 면 법선이면 결과 그대로 / 기울인 정점 법선으로 빛이 새지 않음 / 부드러운 구 퍼니스
+// ---------------------------------------------------------------------------
+
+// 면마다 자기 면 법선을 vn 으로 붙인 OBJ (같은 기하, 같은 결과여야 함)
+static std::string withFaceNormals(const std::string& text) {
+    std::istringstream in(text);
+    std::ostringstream out;
+    out.precision(17);
+    std::vector<Point3> v;
+    std::string line;
+    int vnCount = 0;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string tag;
+        ls >> tag;
+        if (tag == "v") {
+            double x, y, z;
+            ls >> x >> y >> z;
+            v.emplace_back(x, y, z);
+            out << line << "\n";
+        } else if (tag == "f") {
+            std::vector<int> idx;
+            int k;
+            while (ls >> k) idx.push_back(k - 1);
+            const Vec3 n = normalize(cross(v[idx[1]] - v[idx[0]], v[idx[2]] - v[idx[0]]));
+            out << "vn " << n.x << " " << n.y << " " << n.z << "\nf";
+            ++vnCount;
+            for (int i : idx) out << " " << i + 1 << "//" << vnCount;
+            out << "\n";
+        } else {
+            out << line << "\n";
+        }
+    }
+    return out.str();
+}
+
+// 안쪽을 향한(감기 방향·vn 모두 중심 쪽) UV 구: 안에서 보면 앞면 → 퍼니스용
+static std::string smoothSphereInward(int nu, int nv, double radius) {
+    std::ostringstream out;
+    out.precision(17);
+    auto vertexAt = [&](int i, int j) {                                     // i: 경도 0..nu-1, j: 위도 0..nv
+        const double phi = 2.0 * kPi * i / nu, theta = kPi * j / nv;
+        return Point3(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi)) * radius;
+    };
+    for (int j = 0; j <= nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            const Point3 p = vertexAt(i, j);
+            out << "v " << p.x << " " << p.y << " " << p.z << "\n";
+            const Vec3 n = -normalize(p);                                   // 안쪽
+            out << "vn " << n.x << " " << n.y << " " << n.z << "\n";
+        }
+    out << "usemtl wall\n";
+    auto id = [&](int i, int j) { return j * nu + (i % nu) + 1; };
+    auto tri = [&](int a, int b, int c) {
+        // 감기 방향이 중심을 향하도록 (안쪽 법선)
+        const auto P = [&](int k) { const int j = (k - 1) / nu, i = (k - 1) % nu; return vertexAt(i, j); };
+        const Vec3 n = cross(P(b) - P(a), P(c) - P(a));
+        const Point3 centroid = (P(a) + P(b) + P(c)) / 3.0;
+        if (dot(n, centroid) > 0) std::swap(b, c);
+        out << "f " << a << "//" << a << " " << b << "//" << b << " " << c << "//" << c << "\n";
+    };
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            const int a = id(i, j), b = id(i + 1, j), c = id(i + 1, j + 1), d = id(i, j + 1);
+            if (j != 0) tri(a, b, c);                                       // 극에서는 겹친 정점 → 삼각형 하나만
+            if (j != nv - 1) tri(a, c, d);
+        }
+    return out.str();
+}
+
+void testShadingNormals() {
+    // 1. vn = 면 법선인 퍼니스: 모든 레이가 정확 (vn 경로가 타도 결과는 평평한 법선과 같음)
+    {
+        ObjMesh mesh;
+        assert(loadObjString(withFaceNormals(kFurnaceObj), mesh));
+        for (const TriangleNormals& t : mesh.normals) assert(t.valid);
+        Scene furnace;
+        assert(furnace.build(std::move(mesh)));
+        const Color albedo(0.5, 0.7, 0.9), emission(1.0, 2.0, 0.5);
+        Material wall;
+        wall.albedo = albedo;
+        wall.emission = emission;
+        assert(furnace.setMaterial("wall", wall));
+        furnace.buildLights();
+
+        for (RenderMode mode : {RenderMode::PathBSDF, RenderMode::Path}) {
+            IntegratorSettings path;
+            path.mode = mode;
+            path.maxDepth = 5;
+            path.rrDepth = 100;
+            Color expected(0.0), ak(1.0);
+            for (int k = 0; k <= 5; ++k) { expected += emission * ak; ak = ak * albedo; }
+            PCG32 rng(274, 0);
+            int exact = 0;
+            for (int i = 0; i < 400; ++i) {
+                const Point3 o(rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8, rng.nextDouble() * 1.6 - 0.8);
+                const Color L = radiance(furnace, Ray(o, randomUnitVector(rng)), rng, path);
+                if (mode == RenderMode::PathBSDF && approx(L, expected, 1e-9)) ++exact;
+                if (mode == RenderMode::Path) assert(maxComponent(L) < maxComponent(expected) * 10.0);   // MIS: 레이별 정확값 아님
+            }
+            if (mode == RenderMode::PathBSDF) {
+                std::cout << "  furnace with vn = face normals: exact " << exact << " / 400 rays (PathBSDF)\n";
+                assert(exact == 400);
+            }
+        }
+    }
+
+    // 2. 빛샘 없음: 바닥(기하 법선 +y)의 정점 법선을 60° 기울이고, 바닥 아래에 위를 향한 광원.
+    //    위에서 보면 바닥을 뚫지 않는 한 광원에 닿을 길이 없음 → 모든 모드에서 정확히 0.
+    //    (기하 법선 검사가 없으면: 기울어진 법선 기준 "위" 방향 중 일부가 실제로는 바닥 아래 → 광원이 보임)
+    {
+        const double s60 = std::sin(kPi / 3.0), c60 = std::cos(kPi / 3.0);
+        std::ostringstream obj;
+        obj << "v -2 0 -2\nv 2 0 -2\nv 2 0 2\nv -2 0 2\n"
+            << "v -10 -1 -10\nv 10 -1 -10\nv 10 -1 10\nv -10 -1 10\n"
+            << "vn " << s60 << " " << c60 << " 0\n"
+            << "usemtl floor\nf 1//1 4//1 3//1 2//1\n"                     // 기하 법선 +y, 정점 법선 (sin60, cos60, 0)
+            << "usemtl light\nf 5 8 7 6\n";                                 // y = -1, 위(+y)로 방출
+        ObjMesh mesh;
+        assert(loadObjString(obj.str(), mesh));
+        Scene scene;
+        assert(scene.build(std::move(mesh)));
+        Material floor, light;
+        floor.albedo = Color(0.9, 0.9, 0.9);
+        light.emission = Color(5.0, 5.0, 5.0);
+        assert(scene.setMaterial("floor", floor));
+        assert(scene.setMaterial("light", light));
+        scene.buildLights();
+        assert(scene.lightCount() == 2);
+
+        PCG32 rng(275, 0);
+        for (RenderMode mode : {RenderMode::Direct, RenderMode::PathBSDF, RenderMode::Path}) {
+            IntegratorSettings settings;
+            settings.mode = mode;
+            settings.maxDepth = 3;
+            settings.rrDepth = 100;
+            for (int i = 0; i < 4000; ++i) {
+                const Point3 target(rng.nextDouble() * 3.6 - 1.8, 0.0, rng.nextDouble() * 3.6 - 1.8);
+                const Point3 eye(rng.nextDouble() * 4.0 - 2.0, 0.05 + rng.nextDouble() * 2.0, rng.nextDouble() * 4.0 - 2.0);
+                const Color L = radiance(scene, Ray(eye, normalize(target - eye)), rng, settings);
+                assert(isBlack(L));
+            }
+        }
+        // NEE 직접: 광원이 실제 면 아래 → 0 (기울어진 법선 기준 cos 는 양수일 수 있음)
+        const Vec3 ng(0, 1, 0), ns(s60, c60, 0);
+        for (int i = 0; i < 2000; ++i)
+            assert(isBlack(estimateDirectLight(scene, Point3(0.3, 0.0, -0.2), ng, ns, normalize(Vec3(0.2, 1.0, 0.1)), floor, rng, false)));
+    }
+
+    // 3. 부드러운 구 퍼니스 (안쪽 법선, 32x16): 에너지는 정확값을 넘지 않고, 버려지는 샘플 때문에 조금만 줄어듦
+    {
+        ObjMesh mesh;
+        assert(loadObjString(smoothSphereInward(32, 16, 1.0), mesh));
+        Scene sphere;
+        assert(sphere.build(std::move(mesh)));
+        const Color albedo(0.6, 0.6, 0.6), emission(1.0, 1.0, 1.0);
+        Material wall;
+        wall.albedo = albedo;
+        wall.emission = emission;
+        assert(sphere.setMaterial("wall", wall));
+        sphere.buildLights();
+
+        IntegratorSettings path;
+        path.mode = RenderMode::PathBSDF;
+        path.maxDepth = 6;
+        path.rrDepth = 100;
+        Color expected(0.0), ak(1.0);
+        for (int k = 0; k <= 6; ++k) { expected += emission * ak; ak = ak * albedo; }
+        PCG32 rng(276, 0);
+        double sum = 0.0;
+        constexpr int kN = 4000;
+        for (int i = 0; i < kN; ++i) {
+            const Point3 o = randomUnitVector(rng) * (0.8 * rng.nextDouble());
+            const Color L = radiance(sphere, Ray(o, randomUnitVector(rng)), rng, path);
+            assert(L.x <= expected.x + 1e-9);                                // 에너지 증가 금지
+            sum += L.x;
+        }
+        const double ratio = sum / kN / expected.x;
+        std::cout << "  smooth sphere furnace: mean / exact = " << ratio << " (energy lost only by rejected samples)\n";
+        assert(ratio > 0.97 && ratio <= 1.0 + 1e-12);
+    }
+
+    std::cout << "[pass] shading normals (face vn = flat, no light leak, smooth sphere furnace)\n";
+}
+

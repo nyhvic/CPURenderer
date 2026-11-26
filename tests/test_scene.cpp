@@ -240,6 +240,201 @@ void testObjLoader() {
     std::cout << "[pass] OBJ loader\n";
 }
 
+// OBJ 정점 법선 (Day 27): vn 읽기·정규화 / 토큰 형식 4가지 / 음수 번호(법선 개수 기준) / fan 순서 / vn 없는 면 / 실패
+static bool sameNormal(const Vec3& a, const Vec3& b) { return approx(a, b, 1e-12); }
+
+void testObjNormals() {
+    const std::string tri = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+    const std::string vn3 = "vn 0 0 2\nvn 1 0 0\nvn 0 3 4\n";              // 정규화 안 된 vn 포함
+    const Vec3 n1(0, 0, 1), n2(1, 0, 0), n3(0, 0.6, 0.8);
+
+    // v//vn: 법선이 정규화되어 면의 정점 순서대로
+    {
+        ObjMesh mesh;
+        assert(loadObjString(tri + vn3 + "f 1//1 2//2 3//3\n", mesh));
+        assert(mesh.triangles.size() == 1 && mesh.normals.size() == 1);
+        const TriangleNormals& t = mesh.normals[0];
+        assert(t.valid);
+        assert(sameNormal(t.n0, n1) && sameNormal(t.n1, n2) && sameNormal(t.n2, n3));
+        assert(approx(length(t.n2), 1.0, 1e-12));
+    }
+    // 정점 번호와 법선 번호는 독립 (정점 순서와 다르게)
+    {
+        ObjMesh mesh;
+        assert(loadObjString(tri + vn3 + "f 1//3 2//1 3//2\n", mesh));
+        assert(sameNormal(mesh.normals[0].n0, n3) && sameNormal(mesh.normals[0].n1, n1) && sameNormal(mesh.normals[0].n2, n2));
+    }
+    // v/vt/vn (vt 는 무시), v/vt (법선 없음)
+    {
+        ObjMesh mesh;
+        assert(loadObjString(tri + vn3 + "vt 0 0\nvt 1 0\nvt 0 1\nf 1/1/1 2/2/2 3/3/3\n", mesh));
+        assert(mesh.normals[0].valid && sameNormal(mesh.normals[0].n2, n3));
+        ObjMesh noNormal;
+        assert(loadObjString(tri + "vt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n", noNormal));
+        assert(noNormal.normals.size() == 1 && !noNormal.normals[0].valid);
+    }
+    // 음수 법선 번호: 그때까지 읽은 vn 개수 기준 (-1 = 마지막 vn)
+    {
+        ObjMesh mesh;
+        assert(loadObjString(tri + "vn 1 0 0\nvn 0 1 0\nf -3//-1 -2//-2 -1//-1\nvn 0 0 1\nf 1//-1 2//-1 3//-3\n", mesh));
+        assert(mesh.normals.size() == 2);
+        assert(sameNormal(mesh.normals[0].n0, Vec3(0, 1, 0)) && sameNormal(mesh.normals[0].n1, Vec3(1, 0, 0)));
+        assert(sameNormal(mesh.normals[1].n0, Vec3(0, 0, 1)) && sameNormal(mesh.normals[1].n2, Vec3(1, 0, 0)));
+    }
+    // 사각형 fan: (0,1,2), (0,2,3) → 법선도 같은 순서
+    {
+        ObjMesh mesh;
+        assert(loadObjString("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+                             "vn 1 0 0\nvn 0 1 0\nvn 0 0 1\nvn 1 1 0\n"
+                             "f 1//1 2//2 3//3 4//4\n", mesh));
+        assert(mesh.triangles.size() == 2 && mesh.normals.size() == 2);
+        const Vec3 a(1, 0, 0), b(0, 1, 0), c(0, 0, 1), d = normalize(Vec3(1, 1, 0));
+        assert(sameNormal(mesh.normals[0].n0, a) && sameNormal(mesh.normals[0].n1, b) && sameNormal(mesh.normals[0].n2, c));
+        assert(sameNormal(mesh.normals[1].n0, a) && sameNormal(mesh.normals[1].n1, c) && sameNormal(mesh.normals[1].n2, d));
+    }
+    // 한 파일에 vn 있는 면과 없는 면: 삼각형별 표시, 길이는 항상 삼각형 수와 같음
+    {
+        ObjMesh mesh;
+        assert(loadObjString(tri + vn3 + "f 1//1 2//2 3//3\nf 1 2 3\nf 3//3 2//2 1//1\n", mesh));
+        assert(mesh.normals.size() == mesh.triangles.size() && mesh.normals.size() == 3);
+        assert(mesh.normals[0].valid && !mesh.normals[1].valid && mesh.normals[2].valid);
+    }
+    // 실제 Cornell: vn 없음 → 36 개 모두 valid = false
+    {
+        ObjMesh mesh;
+        assert(loadOBJ(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj", mesh));
+        assert(mesh.normals.size() == mesh.triangles.size() && mesh.triangles.size() == 36);
+        for (const TriangleNormals& t : mesh.normals) assert(!t.valid);
+    }
+    // 실패 → false, out 유지
+    {
+        ObjMesh keep;
+        assert(loadObjString(tri + "f 1 2 3\n", keep));
+        const char* bad[] = {
+            "f 1//0 2//1 3//1\n",              // 법선 0 번은 없음
+            "f 1//4 2//1 3//1\n",              // 범위 밖 (vn 3 개)
+            "f 1//-4 2//1 3//1\n",             // 음수 범위 밖
+            "f 1// 2//1 3//1\n",               // 법선 칸이 비어 있음
+            "f 1/1/1/1 2//1 3//1\n",           // 칸이 4 개
+            "f 1//1 2 3//3\n",                 // 한 면에 법선 있는/없는 정점이 섞임
+            "f //1 2//1 3//1\n",               // 정점 칸이 비어 있음
+        };
+        for (const char* face : bad) {
+            assert(!loadObjString(tri + vn3 + face, keep));
+            assert(keep.triangles.size() == 1 && keep.normals.size() == 1 && !keep.normals[0].valid);
+        }
+        assert(!loadObjString(tri + "vn 1 0\nf 1 2 3\n", keep));              // vn 숫자 2 개
+        assert(!loadObjString(tri + "vn 0 0 0\nf 1//1 2//1 3//1\n", keep));  // 길이 0 (정규화 불가)
+        assert(!loadObjString(tri + "f 1//1 2//1 3//1\nvn 1 0 0\n", keep));  // vn 이 면보다 나중
+        assert(keep.triangles.size() == 1);
+    }
+
+    std::cout << "[pass] OBJ vertex normals\n";
+}
+
+// Scene 셰이딩 법선 (Day 27): u, v / 꼭짓점 근처 = 그 정점 법선 / 보간 = 단위 벡터 / vn 없으면 기하 법선
+// / BVH 재배열 후에도 맞는 삼각형의 법선 / build 에 법선 없는 메쉬 · 길이 어긋난 메쉬
+void testSceneShadingNormal() {
+    const Vec3 n0 = normalize(Vec3(-1, 0, 2)), n1 = normalize(Vec3(1, 0, 2)), n2 = normalize(Vec3(0, 1, 2));
+
+    // 삼각형 하나 (z = 0, 기하 법선 +z), 정점 법선 3 개
+    ObjMesh mesh;
+    assert(loadObjString("v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                         "vn -1 0 2\nvn 1 0 2\nvn 0 1 2\n"
+                         "f 1//1 2//2 3//3\n", mesh));
+    Scene scene;
+    assert(scene.build(std::move(mesh)));
+    const Vec3 down(0, 0, -1);
+    auto hitAt = [&](double x, double y, HitRecord& rec) {
+        return scene.intersect(Ray(Point3(x, y, 1.0), down), 0.0, kInf, rec);
+    };
+
+    // u, v: hitPoint = (1-u-v) v0 + u v1 + v v2
+    {
+        HitRecord rec;
+        assert(hitAt(0.2, 0.3, rec));
+        assert(approx(rec.u, 0.2, 1e-12) && approx(rec.v, 0.3, 1e-12));
+        assert(approx(rec.normal, Vec3(0, 0, 1), 1e-12));                  // 기하 법선은 그대로
+    }
+    // 꼭짓점 바로 옆 = 그 정점의 법선 (n1 ↔ u, n2 ↔ v 가 바뀌면 여기서 실패)
+    {
+        HitRecord rec;
+        assert(hitAt(1e-9, 1e-9, rec) && approx(rec.shadingNormal, n0, 1e-6));
+        assert(hitAt(1.0 - 2e-9, 1e-9, rec) && approx(rec.shadingNormal, n1, 1e-6));
+        assert(hitAt(1e-9, 1.0 - 2e-9, rec) && approx(rec.shadingNormal, n2, 1e-6));
+    }
+    // 무게중심: normalize(n0 + n1 + n2), 어디서든 단위 벡터
+    {
+        HitRecord rec;
+        assert(hitAt(1.0 / 3.0, 1.0 / 3.0, rec));
+        assert(approx(rec.shadingNormal, normalize(n0 + n1 + n2), 1e-12));
+        PCG32 rng(273, 0);
+        for (int i = 0; i < 1000; ++i) {
+            double a = rng.nextDouble(), b = rng.nextDouble();
+            if (a + b > 1.0) { a = 1.0 - a; b = 1.0 - b; }
+            assert(hitAt(a, b, rec));
+            assert(approx(length(rec.shadingNormal), 1.0, 1e-12));
+            assert(approx(rec.shadingNormal, normalize((1 - a - b) * n0 + a * n1 + b * n2), 1e-9));
+        }
+    }
+    // vn 없는 메쉬: 셰이딩 법선 = 기하 법선
+    {
+        ObjMesh flat;
+        assert(loadObjString("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", flat));
+        Scene flatScene;
+        assert(flatScene.build(std::move(flat)));
+        HitRecord rec;
+        assert(flatScene.intersect(Ray(Point3(0.2, 0.2, 1.0), down), 0.0, kInf, rec));
+        assert(rec.shadingNormal.x == rec.normal.x && rec.shadingNormal.y == rec.normal.y &&
+               rec.shadingNormal.z == rec.normal.z);                       // 비트 단위로 같음
+    }
+    // BVH 재배열 후에도 맞은 삼각형(원래 번호)의 법선: 삼각형 i 의 정점 법선 = normalize(i+1, 0, 4) 고정
+    {
+        std::ostringstream obj;
+        constexpr int kCount = 64;
+        for (int i = 0; i < kCount; ++i) {
+            const double x = (i % 8) * 2.0, y = (i / 8) * 2.0;                 // 겹치지 않게 흩어 놓기
+            obj << "v " << x << " " << y << " 0\nv " << x + 1 << " " << y << " 0\nv " << x << " " << y + 1 << " 0\n";
+            obj << "vn " << i + 1 << " 0 4\n";
+        }
+        for (int i = 0; i < kCount; ++i) {
+            const int v = 3 * i + 1, n = i + 1;
+            obj << "f " << v << "//" << n << " " << v + 1 << "//" << n << " " << v + 2 << "//" << n << "\n";
+        }
+        ObjMesh grid;
+        assert(loadObjString(obj.str(), grid));
+        Scene gridScene;
+        assert(gridScene.build(std::move(grid)));
+        for (int i = 0; i < kCount; ++i) {
+            const double x = (i % 8) * 2.0 + 0.25, y = (i / 8) * 2.0 + 0.25;
+            HitRecord rec;
+            assert(gridScene.intersect(Ray(Point3(x, y, 1.0), down), 0.0, kInf, rec));
+            assert(approx(rec.shadingNormal, normalize(Vec3(i + 1, 0, 4)), 1e-12));
+        }
+    }
+    // build: 법선을 안 채운 메쉬(직접 만든 ObjMesh) → 평평한 법선으로 동작 / 길이가 어긋나면 실패
+    {
+        ObjMesh manual;
+        manual.triangles.push_back(Triangle(Point3(0, 0, 0), Point3(1, 0, 0), Point3(0, 1, 0)));
+        manual.materialIDs.push_back(0);
+        manual.materialNames.push_back("default");
+        Scene manualScene;
+        assert(manualScene.build(manual));
+        HitRecord rec;
+        assert(manualScene.intersect(Ray(Point3(0.2, 0.2, 1.0), down), 0.0, kInf, rec));
+        assert(approx(rec.shadingNormal, Vec3(0, 0, 1), 1e-12));
+
+        ObjMesh wrong = manual;
+        wrong.triangles.push_back(Triangle(Point3(2, 0, 0), Point3(3, 0, 0), Point3(2, 1, 0)));
+        wrong.materialIDs.push_back(0);
+        wrong.normals.resize(1);                                            // 삼각형 2 개, 법선 1 개
+        assert(!manualScene.build(wrong));
+        assert(manualScene.triangleCount() == 1);                           // 실패하면 씬 그대로
+    }
+
+    std::cout << "[pass] Scene shading normal\n";
+}
+
 static int materialIndexOf(const Scene& scene, const std::string& name) {
     for (int id = 0; id < scene.materialCount(); ++id)
         if (scene.materialName(id) == name) return id;

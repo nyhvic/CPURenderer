@@ -15,6 +15,7 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 static Color skyColor(const Ray& ray);
 static Color normalToColor(const Vec3& normal);
 static Color materialColor(int id);
+static bool validDirection(const Material& m, const Vec3& wi, const Vec3& ng, const Vec3& ns);
 
 Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorSettings& integrator) {
 	// in CPU renderer, render mode's switch case overhead is fewer
@@ -38,7 +39,7 @@ Color radiance(const Scene& scene, const Ray& ray, PCG32& rng, const IntegratorS
 
 static Color radianceNormal(const Scene& scene, const Ray& ray) {
 	HitRecord rec;
-	if (scene.intersect(ray, 0.0, kTMax, rec)) return normalToColor(rec.normal);
+	if (scene.intersect(ray, 0.0, kTMax, rec)) return normalToColor(rec.shadingNormal);
 	return skyColor(ray);
 }
 
@@ -91,21 +92,22 @@ static Color materialColor(int id) {
 	return kPalette[id % kPaletteSize];
 }
 
-Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& n, const Vec3& wo, const Material& material, PCG32& rng, bool useMIS) {
+Color estimateDirectLight(const Scene& scene, const Point3& x, const Vec3& ng,const Vec3& ns, const Vec3& wo, const Material& material, PCG32& rng, bool useMIS) {
 	// at x, f(wo,wi) * L_e * V * \cos\theta_x / pdf_w = \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_lifgt{w_{1}} } * w_light
 	// TODO : unify notation
 	LightSample s = scene.sampleLight(x, rng.nextDouble(), rng.nextDouble(), rng.nextDouble());
 	if (s.pdfSolidAngle <= 0) return Color(0.0);
 
-	double cosX = dot(n, s.wi); //cos\theta_x
-	if (cosX <= 0) return Color(0.0);
+	double cosX = dot(ns, s.wi); //cos\theta_x
+	if (cosX <= 0)return Color(0.0);
+	if (dot(ng, s.wi) <= 0) return Color(0.0);
 
-	Color f = evalBSDF(material, n, wo, s.wi); // f(wo,wi)
+	Color f = evalBSDF(material, ns, wo, s.wi); // f(wo,wi)
 	if (isBlack(f)) return Color(0.0);
 
-	double weight = useMIS ? powerHeuristic(s.pdfSolidAngle, pdfBSDF(material, n, wo, s.wi)) : 1.0; // w_light, MIS weight or 1.0(noMIS)
+	double weight = useMIS ? powerHeuristic(s.pdfSolidAngle, pdfBSDF(material, ns, wo, s.wi)) : 1.0; // w_light, MIS weight or 1.0(noMIS)
 
-	if (!scene.visible(x, n, s.point, s.normal)) return Color(0.0); // visibility V
+	if (!scene.visible(x, ng, s.point, s.normal)) return Color(0.0); // visibility V
 
 	// s.radiance = L_e
 	return f * s.radiance * (cosX * weight / s.pdfSolidAngle); // element-wise
@@ -122,8 +124,9 @@ static Color radianceDirect(const Scene& scene, const Ray& ray, PCG32& rng) {
 	Color L(0.0);
 	if (maxComponent(m.emission) > 0 && dot(rec.normal, wo) > 0) L += m.emission; // m is light source, L_{e,1,0}
 	
-	Vec3 n = faceForward(rec.normal, ray.direction);
-	L += estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, false); // \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
+	const Vec3 ng = faceForward(rec.normal, ray.direction);   // p_{i+1}'s geometric normal, wo side
+	const Vec3 ns = faceForward(rec.shadingNormal, -ng);   // // p_{i+1}'s shading normal, same side as ng
+	L += estimateDirectLight(scene, rec.hitPoint, ng, ns, wo, m, rng, false); // \frac{ f_{s,210}^{\bot} L_{e,21} }{ p_{w_{1}} }
 	return L;
 }
 
@@ -160,10 +163,13 @@ static Color radiancePathBSDF(const Scene& scene, const Ray& ray, PCG32& rng, co
 		if (i == integrator.maxDepth)break;
 
 		// BSDF sampling
-		Vec3 n = faceForward(rec.normal, r.direction); // p_{i+1}'s normal, same side as wo 
-		BSDFSample s = sampleBSDF(m, n, wo, dot(rec.normal, wo) > 0, rng.nextDouble(), rng.nextDouble());
+		const Vec3 ng = faceForward(rec.normal, r.direction);   // p_{i+1}'s geometric normal, wo side
+		const Vec3 ns = faceForward(rec.shadingNormal, -ng);   //  p_{i+1}'s shading normal, same side as ng
+
+		BSDFSample s = sampleBSDF(m, ns, wo, dot(rec.normal, wo) > 0, rng.nextDouble(), rng.nextDouble());
+		if (!validDirection(m, s.wi, ng, ns)) break;
 		if (s.pdfSolidAngle <= 0)break;
-		beta = beta * s.f * (std::abs(dot(n, s.wi)) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
+		beta = beta * s.f * (std::abs(dot(ns, s.wi)) / s.pdfSolidAngle); // beta_{i+1} = beta_i * f_{s,i+2,i+1,i}^\bot / p_{w_{i+1}}
 		if (isBlack(beta))break;
 		r = spawnRay(rec.hitPoint, rec.normal, s.wi);
 	}
@@ -214,15 +220,17 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 		}
 
 		if (i == integrator.maxDepth)break;
-		Vec3 n = faceForward(rec.normal, r.direction); // p_{i+1}'s normal, same side as wo 
+		const Vec3 ng = faceForward(rec.normal, r.direction);   // p_{i+1}'s geometric normal, wo side
+		const Vec3 ns = faceForward(rec.shadingNormal, -ng);   // p_{i+1}'s shading normal, same side as ng
 
 		// emitter sampling
-		if (!isDelta(m)) L += beta * estimateDirectLight(scene, rec.hitPoint, n, wo, m, rng, true); // \beta_i W_E(w_{i+1}) f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} / p_E(w_{i+1})
+		if (!isDelta(m)) L += beta * estimateDirectLight(scene, rec.hitPoint, ng, ns, wo, m, rng, true); // \beta_i W_E(w_{i+1}) f_{s,i+2,i+1,i}^{\bot} L_{e,i+2,i+1} / p_E(w_{i+1})
 
 		// BSDF sampling
-		BSDFSample s = sampleBSDF(m, n, wo, dot(rec.normal, wo) > 0, rng.nextDouble(), rng.nextDouble());
+		BSDFSample s = sampleBSDF(m, ns, wo, dot(rec.normal, wo) > 0, rng.nextDouble(), rng.nextDouble());
+		if (!validDirection(m, s.wi, ng, ns)) break;
 		if (s.pdfSolidAngle <= 0)break;
-		beta = beta * s.f * (std::abs(dot(n, s.wi)) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
+		beta = beta * s.f * (std::abs(dot(ns, s.wi)) / s.pdfSolidAngle); // \beta_{i+1} = \beta_i f_{s,i+2,i+1,i}^{\bot} / p_B(w_{i+1})
 		if (isBlack(beta))break;
 
 		// Russian roulette: continue to p_{i+2} with probability q, E[beta / q · 1{u < q}] = beta
@@ -240,4 +248,11 @@ static Color radiancePath(const Scene& scene, const Ray& ray, PCG32& rng, const 
 		r = spawnRay(rec.hitPoint, rec.normal, s.wi);
 	}
 	return L;
+}
+
+// sampled direction must leave on the side its lobe allows, judged by the geometric normal too (no light leaks)
+// ng, ns: same side as wo. reflection: above both normals, transmission (glass only): below both
+static bool validDirection(const Material& m, const Vec3& wi, const Vec3& ng, const Vec3& ns) {
+	if (dot(wi, ng) > 0) return dot(wi, ns) > 0;
+	return m.type == MaterialType::Dielectric && dot(wi, ns) < 0;
 }
