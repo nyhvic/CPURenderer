@@ -14,7 +14,11 @@ const std::vector<ScenePreset>& scenePresets() {
 		{ "original", "CornellBox-Original.obj", "CornellBox-Original.mtl", kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
 		{ "mirror",   "CornellBox-Original.obj",   "CornellBox-Mirror.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
 		{ "glass",   "CornellBox-Original.obj",   "CornellBox-Glass.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
-		{ "mirrorglass",   "CornellBox-Original.obj",   "CornellBox-MirrorGlass.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees }
+		{ "mirrorglass",   "CornellBox-Original.obj",   "CornellBox-MirrorGlass.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
+		{ "sphere",       "CornellBox-Sphere.obj",     "CornellBox-Sphere.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
+		{ "spheremirror", "CornellBox-Sphere.obj",     "CornellBox-SphereMirror.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
+		{ "sphereglass",  "CornellBox-Sphere.obj",     "CornellBox-SphereGlass.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees },
+		{ "sphereflat",   "CornellBox-SphereFlat.obj", "CornellBox-Sphere.mtl",   kCornellCameraFrom, kCornellCameraAt, kCornellCameraUp, kCornellVFovDegrees }
 	};
 	return presets;
 }

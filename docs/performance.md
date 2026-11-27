@@ -46,3 +46,7 @@ mitsuba 3.8.0, same scene, 4096spp
 | 2026-11-25 | Feat : ray origin offset | Mirror, Path d8 rr5, 256 spp | mirror d9 4096 spp, scalar_rgb | 1.0002 | 0.01260 | 5.023e-03 | 0.48 % | 5.11 % |  |
 | 2026-11-25 | Feat : ray origin offset | Glass, Path d8 rr5, 256 spp | glass d9 4096 spp, scalar_rgb | 1.0002 | 0.01075 | 5.624e-03 | 0.45 % | 7.86 % |  |
 | 2026-11-25 | Feat : ray origin offset | Mirror+Glass, Path d8 rr5, 256 spp | mirrorglass d9 4096 spp, scalar_rgb | 1.0000 | 0.01657 | 1.033e-02 | 0.69 % | 8.07 % |  |
+| 2026-11-27 | Feat : cornell sphere modified scene | Sphere, Path d8 rr5, 256 spp | sphere d9 4096 spp, scalar_rgb | 1.0001 | 0.00209 | 1.986e-04 | 0.09 % | 1.31 % |  |
+| 2026-11-27 | Feat : cornell sphere modified scene | Sphere flat, Path d8 rr5, 256 spp | sphereflat d9 4096 spp, scalar_rgb | 1.0001 | 0.00209 | 1.981e-04 | 0.09 % | 0.99 % |  |
+| 2026-11-27 | Feat : cornell sphere modified scene | Sphere mirror, Path d8 rr5, 256 spp | spheremirror d9 4096 spp, scalar_rgb | 1.0000 | 0.00807 | 2.804e-03 | 0.36 % | 3.28 % |  |
+| 2026-11-27 | Feat : cornell sphere modified scene | Sphere glass, Path d8 rr5, 256 spp | sphereglass d9 4096 spp, scalar_rgb | 0.9973 | 0.01439 | 9.345e-03 | 0.67 % | 6.45 % |  |

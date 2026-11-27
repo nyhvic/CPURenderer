@@ -5,9 +5,12 @@ Usage (from the mitsuba/ folder):
     python split_obj.py --input ../assets/CornellBox-Original.obj --output meshes --prefix cornell_
 
 What it keeps / drops (same rules as our C++ loadOBJ):
-    - reads only `v`, `f`, `usemtl`; `vt`, `vn`, `o`, `g`, `s`, `mtllib` are ignored
-      (we shade with face normals, Mitsuba gets face_normals="true")
-    - face indices: 1-based, negative = relative to the end, `v`, `v/vt`, `v//vn`, `v/vt/vn`
+    - reads `v`, `vn`, `f`, `usemtl`; `vt`, `o`, `g`, `s`, `mtllib` are ignored
+    - vertex normals (Day 27): kept per face and renumbered per file (`f a//na ...`), the text of the vn line is kept;
+      a face mixing vertices with and without vn is an error (loadOBJ rejects it too).
+      Shapes with vn need face_normals="false" in the XML, the others keep face_normals="true".
+    - face indices: 1-based, negative = relative to the end (vn: relative to the vn lines so far),
+      `v`, `v/vt`, `v//vn`, `v/vt/vn`
     - polygons are fan-triangulated (v0, vk, vk+1) exactly like loadOBJ, winding kept
       → the triangles (and front faces of emitters) are identical to what our renderer loads
     - faces before any `usemtl` go to material "default" (same as loadOBJ)
@@ -21,9 +24,8 @@ import sys
 from collections import OrderedDict
 
 
-def parse_index(token, vertex_count, line_no):
-    """'12/3/4' -> 0-based vertex index (only the part before the first '/')."""
-    text = token.split("/")[0]
+def parse_obj_index(text, count, token, line_no):
+    """One OBJ index → 0-based (1-based, negative = from the end), range checked against count."""
     try:
         i = int(text)
     except ValueError:
@@ -31,17 +33,27 @@ def parse_index(token, vertex_count, line_no):
     if i > 0:
         i -= 1
     elif i < 0:
-        i += vertex_count
+        i += count
     else:
         sys.exit(f"line {line_no}: face index 0 is invalid")
-    if not 0 <= i < vertex_count:
+    if not 0 <= i < count:
         sys.exit(f"line {line_no}: face index '{token}' out of range")
     return i
 
 
+def parse_index(token, vertex_count, normal_count, line_no):
+    """'12', '12/3', '12//4', '12/3/4' -> (0-based vertex index, 0-based normal index or None)."""
+    fields = token.split("/")
+    if len(fields) > 3:
+        sys.exit(f"line {line_no}: bad face index '{token}'")
+    v = parse_obj_index(fields[0], vertex_count, token, line_no)
+    n = parse_obj_index(fields[2], normal_count, token, line_no) if len(fields) == 3 else None
+    return v, n
+
+
 def load(path):
-    vertices = []
-    triangles = OrderedDict()            # material -> list of (i0, i1, i2), in file order
+    vertices, normals = [], []
+    triangles = OrderedDict()            # material -> list of ((i0, i1, i2), (n0, n1, n2) or None), in file order
     current = "default"
     with open(path, "r", encoding="utf-8") as f:
         for line_no, raw in enumerate(f, 1):
@@ -54,6 +66,10 @@ def load(path):
                 if len(parts) < 4:
                     sys.exit(f"line {line_no}: vertex needs 3 coordinates")
                 vertices.append(tuple(parts[1:4]))          # keep the original text → no rounding
+            elif tag == "vn":
+                if len(parts) < 4:
+                    sys.exit(f"line {line_no}: vn needs 3 coordinates")
+                normals.append(tuple(parts[1:4]))
             elif tag == "usemtl":
                 if len(parts) < 2:
                     sys.exit(f"line {line_no}: usemtl without a name")
@@ -61,22 +77,32 @@ def load(path):
             elif tag == "f":
                 if len(parts) < 4:
                     sys.exit(f"line {line_no}: face needs at least 3 vertices")
-                idx = [parse_index(t, len(vertices), line_no) for t in parts[1:]]
+                parsed = [parse_index(t, len(vertices), len(normals), line_no) for t in parts[1:]]
+                idx = [v for v, _ in parsed]
+                nrm = [n for _, n in parsed]
+                with_normal = sum(n is not None for n in nrm)
+                if with_normal not in (0, len(nrm)):
+                    sys.exit(f"line {line_no}: face mixes vertices with and without vn")
                 tris = triangles.setdefault(current, [])
-                for k in range(1, len(idx) - 1):           # fan, same as loadOBJ
-                    tris.append((idx[0], idx[k], idx[k + 1]))
-    return vertices, triangles
+                for k in range(1, len(idx) - 1):           # fan, same as loadOBJ (normals follow the same order)
+                    tri_n = (nrm[0], nrm[k], nrm[k + 1]) if with_normal else None
+                    tris.append(((idx[0], idx[k], idx[k + 1]), tri_n))
+    return vertices, normals, triangles
 
 
-def write(vertices, triangles, output_dir, prefix, source_name):
+def write(vertices, normals, triangles, output_dir, prefix, source_name):
     os.makedirs(output_dir, exist_ok=True)
     written = []
     for material, tris in triangles.items():
-        remap = OrderedDict()                              # old index -> new 1-based index
-        for tri in tris:
+        remap = OrderedDict()                              # old vertex index -> new 1-based index
+        nremap = OrderedDict()                             # old normal index -> new 1-based index
+        for tri, tri_n in tris:
             for i in tri:
                 if i not in remap:
                     remap[i] = len(remap) + 1
+            for n in tri_n or ():
+                if n not in nremap:
+                    nremap[n] = len(nremap) + 1
         path = os.path.join(output_dir, f"{prefix}{material}.obj")
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(f"# generated by split_obj.py from {source_name}, material '{material}'\n")
@@ -84,9 +110,16 @@ def write(vertices, triangles, output_dir, prefix, source_name):
             for old in remap:
                 x, y, z = vertices[old]
                 f.write(f"v {x} {y} {z}\n")
-            for a, b, c in tris:
-                f.write(f"f {remap[a]} {remap[b]} {remap[c]}\n")
-        written.append((material, len(tris), len(remap), path))
+            for old in nremap:
+                x, y, z = normals[old]
+                f.write(f"vn {x} {y} {z}\n")
+            for (a, b, c), tri_n in tris:
+                if tri_n is None:
+                    f.write(f"f {remap[a]} {remap[b]} {remap[c]}\n")
+                else:
+                    na, nb, nc = (nremap[n] for n in tri_n)
+                    f.write(f"f {remap[a]}//{na} {remap[b]}//{nb} {remap[c]}//{nc}\n")
+        written.append((material, len(tris), len(remap), len(nremap), path))
     return written
 
 
@@ -98,12 +131,13 @@ def main():
     parser.add_argument("--prefix", default="cornell_")
     args = parser.parse_args()
 
-    vertices, triangles = load(args.input)
-    written = write(vertices, triangles, args.output, args.prefix, os.path.basename(args.input))
+    vertices, normals, triangles = load(args.input)
+    written = write(vertices, normals, triangles, args.output, args.prefix, os.path.basename(args.input))
 
     total = 0
-    for material, tri_count, vertex_count, path in written:
-        print(f"{material:12s} {tri_count:4d} tris {vertex_count:4d} verts -> {os.path.relpath(path)}")
+    for material, tri_count, vertex_count, normal_count, path in written:
+        vn = f" {normal_count:4d} vn" if normal_count else ""
+        print(f"{material:12s} {tri_count:4d} tris {vertex_count:4d} verts{vn} -> {os.path.relpath(path)}")
         total += tri_count
     print(f"total {total} triangles in {len(written)} files")
 
