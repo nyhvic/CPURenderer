@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "geometry/mesh_gen.h"
 #include "accel/aabb.h"
 #include "accel/bvh.h"
+#include "scene/obj_loader.h"
 #include "util/rng.h"
 
 #include "test_util.h"
@@ -537,3 +539,123 @@ void testBvhOccluded() {
 
     std::cout << "[pass] BVH occluded\n";
 }
+
+// ---------------------------------------------------------------------------
+// SAH build (Day 28): 두 빌드 방식 모두 불변 조건·교차 결과 동일 / SAH 비용 비교 / 깊이 / 같은 위치 삼각형
+// ---------------------------------------------------------------------------
+
+// 불균일한 씬: 큰 사각형 벽 6장(삼각형 12개) + 촘촘한 작은 구 (SAH 가 median 보다 확실히 나아야 하는 경우)
+static std::vector<Triangle> makeUnevenScene() {
+    std::vector<Triangle> tris = makeUvSphereMesh(96, 48, 0.3, Point3(0.4, -0.5, -1.2));
+    const double s = 2.0;
+    const Point3 c[8] = { Point3(-s, -s, -s), Point3(s, -s, -s), Point3(s, s, -s), Point3(-s, s, -s),
+                          Point3(-s, -s, s),  Point3(s, -s, s),  Point3(s, s, s),  Point3(-s, s, s) };
+    const int quads[6][4] = { {0, 1, 2, 3}, {4, 7, 6, 5}, {0, 4, 5, 1}, {3, 2, 6, 7}, {0, 3, 7, 4}, {1, 5, 6, 2} };
+    for (const auto& q : quads) {
+        tris.push_back(Triangle(c[q[0]], c[q[1]], c[q[2]]));
+        tris.push_back(Triangle(c[q[0]], c[q[2]], c[q[3]]));
+    }
+    return tris;
+}
+
+void testBvhSAH() {
+    struct Case { const char* name; std::vector<Triangle> tris; };
+    std::vector<Case> cases;
+    cases.push_back({ "grid 64x64", makeGridMesh(64, 64, 4.0, 4.0, -2.0) });
+    cases.push_back({ "uv sphere 64x32", makeUvSphereMesh(64, 32, 1.0, Point3(0, 0, -3)) });
+    cases.push_back({ "two spheres + wall", makeBvhTestScene() });
+    cases.push_back({ "uneven (walls + dense sphere)", makeUnevenScene() });
+    {
+        ObjMesh cornell;
+        assert(loadOBJ(std::string(RENDERER_ASSET_DIR) + "/CornellBox-Original.obj", cornell));
+        cases.push_back({ "Cornell box", cornell.triangles });
+    }
+
+    for (const Case& c : cases) {
+        BVH median, sah;
+        median.build(c.tris, BVHBuildMethod::Median);
+        sah.build(c.tris, BVHBuildMethod::SAH);
+        const BvhStats ms = validateBvh(median, c.tris);
+        const BvhStats ss = validateBvh(sah, c.tris);
+        assert(ms.maxDepth < 64 && ss.maxDepth < 64);              // 순회 스택 64 칸
+
+        // 기본값은 SAH: 인자 없이 빌드한 트리와 같음
+        BVH byDefault;
+        byDefault.build(c.tris);
+        assert(byDefault.nodeCount() == sah.nodeCount() && byDefault.getPrimIndices() == sah.getPrimIndices());
+
+        // 두 트리 모두 선형 순회와 같은 결과 (intersect, occluded, primIndex)
+        PCG32 rng(280, 0);
+        int hits = 0;
+        for (int i = 0; i < 3000; ++i) {
+            const Point3 o(rng.nextDouble() * 8.0 - 4.0, rng.nextDouble() * 8.0 - 4.0, rng.nextDouble() * 8.0 - 4.0);
+            const Ray ray(o, randomUnitVector(rng));
+            const double tMax = (i % 3 == 0) ? 2.0 : kInf;
+            const bool hm = checkSameHit(median, c.tris, ray, 1e-9, tMax);
+            const bool hs = checkSameHit(sah, c.tris, ray, 1e-9, tMax);
+            assert(hm == hs);
+            assert(median.occluded(ray, 1e-9, tMax) == hm);
+            assert(sah.occluded(ray, 1e-9, tMax) == hs);
+            if (hs) {
+                HitRecord rec;
+                assert(sah.intersect(ray, 1e-9, tMax, rec));
+                assert(sameTriangle(sah.getTriangles()[rec.primIndex], c.tris[sah.getPrimIndices()[rec.primIndex]]));
+                ++hits;
+            }
+        }
+        assert(hits > 0);
+
+        const double mc = median.sahCost(), sc = sah.sahCost();
+        std::cout << "  " << c.name << ": SAH cost median " << mc << " -> SAH " << sc
+                  << " (nodes " << ms.nodes << " -> " << ss.nodes << ", depth " << ms.maxDepth << " -> " << ss.maxDepth
+                  << ", avg leaf " << ms.avgLeafSize << " -> " << ss.avgLeafSize << ")\n";
+        assert(sc > 0.0 && mc > 0.0);
+        assert(sc <= mc * 1.001);                                  // SAH 트리가 SAH 비용으로 더 나쁘면 안 됨
+    }
+
+    // 불균일한 씬에서는 확실히 나아야 함
+    {
+        const std::vector<Triangle> tris = makeUnevenScene();
+        BVH median, sah;
+        median.build(tris, BVHBuildMethod::Median);
+        sah.build(tris, BVHBuildMethod::SAH);
+        assert(sah.sahCost() < median.sahCost() * 0.9);
+    }
+
+    // sahCost: 리프 하나뿐인 트리 = 삼각형 수 × kIntersectCost
+    {
+        const std::vector<Triangle> three = makeGridMesh(1, 1, 1.0, 1.0, 0.0);   // 2 개
+        BVH tiny;
+        tiny.build(three, BVHBuildMethod::Median);
+        assert(tiny.nodeCount() == 1);
+        assert(approx(tiny.sahCost(), 2.0 * BVH::kIntersectCost, 1e-12));
+    }
+
+    // 같은 위치의 삼각형 여러 개 (중심점 범위 0): 두 방식 모두 끝나고 리프 하나, 교차 정상
+    {
+        std::vector<Triangle> same(100, Triangle(Point3(0, 0, -1), Point3(1, 0, -1), Point3(0, 1, -1)));
+        for (BVHBuildMethod method : { BVHBuildMethod::Median, BVHBuildMethod::SAH }) {
+            BVH bvh;
+            bvh.build(same, method);
+            const BvhStats st = validateBvh(bvh, same);
+            assert(st.leaves == 1 && st.nodes == 1);
+            HitRecord rec;
+            assert(bvh.intersect(Ray(Point3(0.2, 0.2, 0), Vec3(0, 0, -1)), 0.0, kInf, rec));
+        }
+    }
+
+    // 재빌드: 같은 BVH 객체를 다른 방식으로 다시 빌드해도 깨끗하게 바뀜
+    {
+        const std::vector<Triangle> tris = makeBvhTestScene();
+        BVH bvh;
+        bvh.build(tris, BVHBuildMethod::SAH);
+        bvh.build(tris, BVHBuildMethod::Median);
+        validateBvh(bvh, tris);
+        BVH median;
+        median.build(tris, BVHBuildMethod::Median);
+        assert(bvh.nodeCount() == median.nodeCount() && bvh.getPrimIndices() == median.getPrimIndices());
+    }
+
+    std::cout << "[pass] BVH SAH build\n";
+}
+

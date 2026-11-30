@@ -39,6 +39,7 @@ int main() {
     testSceneLights();
     testSampleLight();
     testBvhOccluded();
+    testBvhSAH();
     testSceneOccluded();
     testSceneVisible();
     testEvalBSDF();

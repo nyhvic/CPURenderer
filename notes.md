@@ -1,5 +1,34 @@
 # 배운 부분들 정리
 
+## intersection algorithm
+
+### Moller–Trumbore
+
+### slab method
+
+## acceleration structure
+- ray - triangle intersection 빠르게 하기 위해 사용함.
+
+### BVH
+- bounding volume hierachy
+- build O(NlgN)
+- traversal O(lgN), worst O(N)
+- 객체들 트리 구조로 관리, median split으로 부모, 자식 노드 나눔
+- AABB 겹칠 확률 큼
+
+#### SAH
+- surface area heuristic
+- AABB 표면적(SA) $\propto$ ray 맞을 확률을 휴리스틱에 사용함
+- 부모 node 지날 때 자식 노드 지날 확률 = SA(C)/SA(P)
+- cost(split) = C_trav + SA(L)/SA(P) · N_L · C_isect + SA(R)/SA(P) · N_R · C_isect
+- cost(leaf)  = N · C_isect
+- split cost가 가장 작고 leaf로 두는 비용보다 작도록 나눔
+- AABB가 최대한 안겹치도록
+- build O(Nlg^2N) or O(NlgN) (???), worst O(N^2)
+- traversal O(lgN), worst O(N)
+- bucket(binned) SAH: 공간을 B개 bucket(bin)으로 나눠 bucket과 bucket 사이에서의 SAH 비용 계산해 최적화(기존 모든 축에 대해 정렬 후 triangle마다 비용 계산함)
+- build O(NlgN), worst O(N^2), traversal O(lgN), worst O(N)
+
 ## Branchless Programming
 
 ### 왜

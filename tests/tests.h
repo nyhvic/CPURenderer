@@ -29,6 +29,7 @@ void testBvhBuild();
 void testBvhIntersect();
 void testBvhPrimIndex();
 void testBvhOccluded();
+void testBvhSAH();
 
 // test_scene.cpp
 void testObjLoader();
