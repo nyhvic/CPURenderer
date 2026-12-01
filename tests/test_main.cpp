@@ -35,6 +35,7 @@ int main() {
     testObjLoader();
     testObjNormals();
     testSceneShadingNormal();
+    testSceneBuildMethod();
     testSampleUniformTriangle();
     testSceneLights();
     testSampleLight();

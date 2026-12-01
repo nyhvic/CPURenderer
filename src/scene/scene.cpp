@@ -4,13 +4,13 @@
 #include<utility>
 #include<algorithm>
 
-bool Scene::build(ObjMesh mesh) {
+bool Scene::build(ObjMesh mesh, BVHBuildMethod method) {
 	if (mesh.triangles.size() != mesh.materialIDs.size())return false;
 	for (int id : mesh.materialIDs)
 		if (id < 0 || id >= static_cast<int>(mesh.materialNames.size())) return false;
 	if (mesh.normals.empty()) mesh.normals.resize(mesh.triangles.size());   // no vertex normals given: flat
 	if (mesh.normals.size() != mesh.triangles.size()) return false;
-	mBvh.build(mesh.triangles);
+	mBvh.build(mesh.triangles, method);
 	mMaterialIDs = std::move(mesh.materialIDs);
 	mNormals = std::move(mesh.normals);
 	mMaterialNames = std::move(mesh.materialNames);

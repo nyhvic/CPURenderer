@@ -17,5 +17,5 @@ struct ScenePreset {
 
 const std::vector<ScenePreset>& scenePresets();               // all list of presets
 const ScenePreset* findScenePreset(const std::string& name); // nullptr if not found
-bool loadScenePreset(const ScenePreset& preset, Scene& scene);
+bool loadScenePreset(const ScenePreset& preset, Scene& scene, BVHBuildMethod method = BVHBuildMethod::SAH);
 Camera makeCamera(const ScenePreset& preset, int width, int height);

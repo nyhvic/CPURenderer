@@ -28,8 +28,8 @@ const ScenePreset* findScenePreset(const std::string& name){
 	}
 	return nullptr;
 }
-bool loadScenePreset(const ScenePreset& preset, Scene& scene){
-	return loadScene(std::string(RENDERER_ASSET_DIR) + "/" + preset.objFile, std::string(RENDERER_ASSET_DIR) + "/" + preset.mtlFile, scene);
+bool loadScenePreset(const ScenePreset& preset, Scene& scene, BVHBuildMethod method){
+	return loadScene(std::string(RENDERER_ASSET_DIR) + "/" + preset.objFile, std::string(RENDERER_ASSET_DIR) + "/" + preset.mtlFile, scene, method);
 }
 Camera makeCamera(const ScenePreset& preset, int width, int height) {
 	return Camera(preset.cameraFrom, preset.cameraAt, preset.cameraUp, preset.vFovDegrees, width, height);

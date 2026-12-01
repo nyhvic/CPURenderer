@@ -35,6 +35,7 @@ void testBvhSAH();
 void testObjLoader();
 void testObjNormals();
 void testSceneShadingNormal();
+void testSceneBuildMethod();
 void testSceneLights();
 void testSampleLight();
 void testSceneOccluded();

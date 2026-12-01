@@ -6,7 +6,7 @@
 #include "scene/mtl_loader.h"
 
 
-bool loadScene(const std::string& objPath, const std::string& mtlPath, Scene& scene) {
+bool loadScene(const std::string& objPath, const std::string& mtlPath, Scene& scene, BVHBuildMethod method) {
     ObjMesh mesh;
 	if (!loadOBJ(objPath, mesh)) {
 		std::cerr << "Failed to load OBJ: " << objPath << "\n";
@@ -20,7 +20,7 @@ bool loadScene(const std::string& objPath, const std::string& mtlPath, Scene& sc
     }
 
     Scene tempScene;
-    if(!tempScene.build(std::move(mesh))) {
+    if(!tempScene.build(std::move(mesh), method)) {
         std::cerr << "Failed to build scene: " << objPath << "\n";
         return false;
     }

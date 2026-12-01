@@ -21,6 +21,7 @@ namespace {
 		int width = 800;
 		int height = 450;
 		std::string out = "render";
+		BVHBuildMethod bvhMethod = BVHBuildMethod::SAH;
 	};
 
 	enum class ParseResult { Ok, Help, Error };
@@ -36,7 +37,8 @@ namespace {
 			<< "  --width  <n>     image width, >= 1 (default " << defaults.width << ")\n"
 			<< "  --height <n>     image height, >= 1 (default " << defaults.height << ")\n"
 			<< "  --out    <name>  output file name without extension, writes .ppm and .pfm (default " << defaults.out << ")\n"
-			<< "  --help           show this message\n";
+			<< "  --help           show this message\n"
+			<< "  --bvh    <method> BVH build method, 'median' or 'sah' (default " << (defaults.bvhMethod == BVHBuildMethod::SAH ? "sah" : "median") << ")\n";
 	}
 
 	// whole text must be an integer >= minValue, out unchanged on failure
@@ -56,7 +58,7 @@ namespace {
 
 			// it looks dirty...
 			if (arg != "--scene" && arg != "--out" && arg != "--spp" && arg != "--depth" &&
-				arg != "--rr" && arg != "--width" && arg != "--height") {
+				arg != "--rr" && arg != "--width" && arg != "--height" && arg != "--bvh") {
 				std::cerr << "Unknown argument: " << arg << "\n";
 				return ParseResult::Error;
 			}
@@ -74,6 +76,11 @@ namespace {
 			else if (arg == "--rr")     ok = parseInt(value, 1, options.rrDepth);
 			else if (arg == "--width")  ok = parseInt(value, 1, options.width);
 			else if (arg == "--height") ok = parseInt(value, 1, options.height);
+			else if (arg == "--bvh") {
+				if (value == "median") options.bvhMethod = BVHBuildMethod::Median;
+				else if (value == "sah") options.bvhMethod = BVHBuildMethod::SAH;
+				else ok = false;
+			}
 
 			if (!ok) {
 				std::cerr << "Invalid value for " << arg << ": " << value << "\n";

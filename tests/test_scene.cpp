@@ -1198,3 +1198,35 @@ void testSceneLoader() {
 
     std::cout << "[pass] scene loader\n";
 }
+
+// BVH 빌드 방식 전달 (Day 28): loadScene / Scene::build 에 Median·SAH → 같은 씬이면 교차 결과(재질, 법선, t)가 같음
+void testSceneBuildMethod() {
+    const std::string assets = RENDERER_ASSET_DIR;
+    Scene median, sah, byDefault;
+    assert(loadScene(assets + "/CornellBox-Sphere.obj", assets + "/CornellBox-Sphere.mtl", median, BVHBuildMethod::Median));
+    assert(loadScene(assets + "/CornellBox-Sphere.obj", assets + "/CornellBox-Sphere.mtl", sah, BVHBuildMethod::SAH));
+    assert(loadScene(assets + "/CornellBox-Sphere.obj", assets + "/CornellBox-Sphere.mtl", byDefault));
+    assert(median.triangleCount() == sah.triangleCount() && sah.triangleCount() == byDefault.triangleCount());
+    assert(median.lightCount() == sah.lightCount());
+
+    PCG32 rng(281, 0);
+    int hits = 0;
+    for (int i = 0; i < 5000; ++i) {
+        const Point3 o(rng.nextDouble() * 1.8 - 0.9, rng.nextDouble() * 1.9 + 0.05, rng.nextDouble() * 1.8 - 0.9);
+        const Ray ray(o, randomUnitVector(rng));
+        HitRecord a, b, c;
+        const bool ha = median.intersect(ray, 0.0, kInf, a);
+        const bool hb = sah.intersect(ray, 0.0, kInf, b);
+        const bool hc = byDefault.intersect(ray, 0.0, kInf, c);
+        assert(ha == hb && hb == hc);
+        if (!ha) continue;
+        ++hits;
+        assert(approx(a.t, b.t, 1e-12) && b.t == c.t);                // 기본값 = SAH: 같은 트리, 같은 t
+        assert(median.materialID(a) == sah.materialID(b));
+        assert(approx(a.normal, b.normal, 1e-12));
+        assert(approx(a.shadingNormal, b.shadingNormal, 1e-9));      // 정점 법선 대응도 트리와 무관
+    }
+    assert(hits > 4000);                                              // 닫힌 상자 안에서 출발 → 거의 다 맞음
+    std::cout << "[pass] Scene build method (median / SAH give the same hits)\n";
+}
+

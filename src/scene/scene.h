@@ -18,7 +18,7 @@ class Scene {
 
 
 public:
-	bool build(ObjMesh mesh);
+	bool build(ObjMesh mesh, BVHBuildMethod method = BVHBuildMethod::SAH);
 	void buildLights();
 
 	bool intersect(const Ray& ray, double tMin, double tMax, HitRecord& rec) const;
