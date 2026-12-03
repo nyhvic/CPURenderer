@@ -370,3 +370,32 @@ void testFrame() {
 
     std::cout << "[pass] Frame\n";
 }
+
+// ---------------------------------------------------------------------------
+// luminance (BT.709)
+// ---------------------------------------------------------------------------
+
+// 흰색 = 1, 검정 = 0, 선형성, 계수 합 1, 초록 > 빨강 > 파랑, 음수 아님
+void testLuminance() {
+    assert(approx(luminance(Color(1.0, 1.0, 1.0)), 1.0));
+    assert(luminance(Color(0.0, 0.0, 0.0)) == 0.0);
+
+    // 회색 c는 밝기 c (조명 세기 스케일과 같은 단위)
+    assert(approx(luminance(Color(3.5, 3.5, 3.5)), 3.5));
+
+    // 각 원색의 가중치
+    const double r = luminance(Color(1.0, 0.0, 0.0));
+    const double g = luminance(Color(0.0, 1.0, 0.0));
+    const double b = luminance(Color(0.0, 0.0, 1.0));
+    assert(approx(r, 0.2126));
+    assert(approx(g, 0.7152));
+    assert(approx(b, 0.0722));
+    assert(approx(r + g + b, 1.0));
+    assert(g > r && r > b);
+
+    // 선형: L(a*c1 + c2) = a*L(c1) + L(c2)
+    const Color c1(0.3, 1.7, 0.2), c2(5.0, 0.1, 2.5);
+    assert(approx(luminance(2.0 * c1 + c2), 2.0 * luminance(c1) + luminance(c2)));
+
+    std::cout << "[pass] luminance\n";
+}

@@ -6,6 +6,7 @@ void testVec3();
 void testRng();
 bool testRngImages();
 void testFrame();
+void testLuminance();
 
 // test_image.cpp
 void testImageBasics();

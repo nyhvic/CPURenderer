@@ -131,3 +131,6 @@ inline Vec3 componentMax(const Vec3& u, const Vec3& v) {
 inline bool isBlack(const Color& c) { return c.x == 0.0 && c.y == 0.0 && c.z == 0.0; }
 inline double maxComponent(const Vec3& v) { return std::max(v.x, std::max(v.y, v.z)); }
 inline Vec3 faceForward(const Vec3& n, const Vec3& rayDir) { return dot(n, rayDir) > 0 ? -n : n; }
+
+// relative luminance of linear RGB, ITU-R BT.709 primaries (= sRGB): Y = 0.2126 R + 0.7152 G + 0.0722 B
+inline double luminance(const Color& c) { return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z; }

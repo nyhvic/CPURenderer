@@ -5,6 +5,7 @@
 #include"scene/obj_loader.h"
 #include"scene/material.h"
 #include"scene/light.h"
+#include"scene/light_sampler.h"
 
 class Scene {
 	BVH mBvh; // indices are realigned by bvh build
@@ -12,9 +13,7 @@ class Scene {
 	std::vector<TriangleNormals> mNormals;
 	std::vector<std::string> mMaterialNames;
 	std::vector<Material> mMaterials; // same length as materialNames
-	std::vector<AreaLight> mLights;
-	std::vector<double> mLightCDF; // lightCdf[i] = (area_0 + ... + area_i) / totalLightArea
-	double mTotalLightArea = 0.0;
+	LightSampler mLightSampler;
 
 
 public:

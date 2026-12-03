@@ -46,6 +46,7 @@ add_library(renderer_core STATIC
     src/scene/scene.cpp
     src/render/integrator.cpp
     src/render/renderer.cpp
+    src/scene/light_sampler.cpp
 )
 
 # PUBLIC: propagated to every target that links renderer_core.

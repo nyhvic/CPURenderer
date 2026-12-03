@@ -18,6 +18,7 @@ int main() {
 #endif
 
     testVec3();
+    testLuminance();
     testImageBasics();
     testRay();
     testCamera();
